@@ -1,0 +1,31 @@
+# Standalone Linux same-host cloud candidate; do not merge with desktop compose.
+# Never publish or reverse-proxy the loopback operator/grant API.
+services:
+  kellai-backend:
+    build: ./backend
+    restart: unless-stopped
+    network_mode: host
+    command: ["python", "-m", "app.cloud_entrypoint"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      KELLAI_DATA_DIR: /data
+      KELLAI_WORKSPACE_ID: ${KELLAI_WORKSPACE_ID:?Explicit workspace ID required}
+      KELLAI_XCMAX_API_BASE: ${KELLAI_XCMAX_API_BASE:-http://127.0.0.1:17500}
+    secrets:
+      - kellai_vault_key
+    volumes:
+      - kellai-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8793/health', timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+secrets:
+  kellai_vault_key:
+    file: ${KELLAI_VAULT_KEY_FILE:?Protected persistent key file required}
+volumes:
+  kellai-data:
+    external: true
+    name: ${KELLAI_DATA_VOLUME:?Explicit existing volume required}
