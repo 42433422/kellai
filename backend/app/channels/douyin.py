@@ -104,8 +104,7 @@ class DouyinAdapter(ChannelAdapter):
         contact_id: 抖音用户的 open_id
         content: 文本内容
         """
-        content = (content or "").strip()
-        if not content:
+        if not (content or "").strip():
             return {"success": False, "message_id": "", "error": "消息内容为空", "delivery_state": "failed", "definitely_not_sent": True}
         if not contact_id:
             return {"success": False, "message_id": "", "error": "contact_id 不能为空", "delivery_state": "failed", "definitely_not_sent": True}
