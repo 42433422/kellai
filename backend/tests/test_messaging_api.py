@@ -479,3 +479,36 @@ def test_host_queries_chatwoot_raw_message_read_only(product, monkeypatch):
     assert product.client.get(reply_path, params=reply_params, headers=headers).status_code == 409
     assert calls.count("POST") == 1
     asyncio.run(transport.aclose())
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_read_only_discovery_observes_douyin_without_changing_operator_settings(product, monkeypatch, enabled):
+    from app.services import douyin_channel, douyin_web_portal
+
+    team = int(product.accounts[0]["user"]["team_id"])
+    grant = _binding(product, ["channels.read"])
+    probes = []
+
+    async def bridge_status(team_id):
+        probes.append(team_id)
+        return {"connected": True, "authorization": {"open_id": "isolated-owner"}}
+
+    def portal_status(team_id):
+        probes.append(team_id)
+        return {"connected": True, "account_name": "isolated-owner"}
+
+    with tenant_scope(team):
+        config_store.save("douyin", {}, enabled=enabled, connected=False)
+        before = config_store.get("douyin")
+    monkeypatch.setattr(douyin_channel, "remote_bridge_enabled", lambda: True)
+    monkeypatch.setattr(douyin_channel, "remote_connection_status", bridge_status)
+    monkeypatch.setattr(douyin_web_portal, "status", portal_status)
+    for _ in range(2):
+        result = product.client.get("/api/kellai/integrations/xcmax/channels", headers=grant)
+        assert result.status_code == 200, result.text
+        row = next(channel for channel in result.json()["data"]["channels"] if channel["type"] == "douyin")
+        assert row["enabled"] is enabled and row["connected"] is enabled
+        with tenant_scope(team):
+            assert config_store.get("douyin") == before
+    assert probes == ([team, team] * 2 if enabled else [])
+    assert product.calls == []
