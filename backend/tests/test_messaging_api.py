@@ -456,6 +456,32 @@ def test_host_queries_chatwoot_raw_message_read_only(product, monkeypatch):
         altered.clear()
         altered.update(change)
         assert product.client.get(path, headers=headers).status_code == 409
+    discovery = base + "/requests/request-one/provider-replies"
+    def arrive(provider_id, *, destination=target, parent="91", tenant=team):
+        message_store.push_inbox("chatwoot", team_id=tenant, msg_id=f"{destination}:{provider_id}", contact_id=destination,
+                                 direction="inbound", content="reply",
+                                 metadata={"provider": "chatwoot", "provider_contact_id": 53,
+                                           "provider_message_id": str(provider_id), "reply_to_provider_message_id": parent})
+    arrive(55, parent="900")
+    arrive(56, destination=target.replace(":23", ":24"))
+    arrive(57, tenant=int(product.accounts[1]["user"]["team_id"]))
+    for provider_id in range(200, 251):
+        arrive(provider_id)
+    first = product.client.get(discovery, headers=headers)
+    assert first.status_code == 200, first.text
+    page = first.json()["data"]
+    assert page["source"] == "kellai_inbox" and page["request_id"] == "request-one" and page["contact_id"] == target
+    assert page["has_more"] and [item["provider_message_id"] for item in page["replies"]] == list(range(200, 250))
+    assert all(item["provider_contact_id"] == "53" for item in page["replies"])
+    after = page["next_after_id"]
+    arrive(101)  # The next callback has an older provider ID but is new to the inbox.
+    arrive(101)  # Provider redelivery is deduplicated before cursor allocation.
+    next_page = product.client.get(discovery, headers=headers, params={"after_id": after}).json()["data"]
+    assert not next_page["has_more"]
+    assert [item["provider_message_id"] for item in next_page["replies"]] == [250, 101]
+    assert next_page["next_after_id"] == next_page["replies"][-1]["cursor_id"] > after
+    empty = product.client.get(discovery, headers=headers, params={"after_id": next_page["next_after_id"]}).json()["data"]
+    assert empty["replies"] == [] and empty["next_after_id"] == next_page["next_after_id"]
     altered.clear()
     reply_path = base + "/requests/request-one/provider-reply"
     reply_params = {"message_id": 92}

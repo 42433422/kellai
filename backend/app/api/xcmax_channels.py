@@ -60,14 +60,16 @@ def message_receipt(client_request_id: str, request: Request):
         return receipt(client_request_id, user=connection["actor"])
 
 
-async def _provider_evidence(client_request_id: str, request: Request, reply_message_id: int | None = None):
+async def _provider_evidence(client_request_id: str, request: Request, reply_message_id: int | None = None,
+                             after_id: int | None = None):
     from app.services.messaging import read_provider_message
 
     grant = _connection(request, "messages.send")
     _connection(request, "customer_conversations.read")
     with tenant_scope(int(grant["team_id"])):
         evidence = await read_provider_message(client_request_id, user=grant["actor"],
-                                               binding_id=grant["connection_id"], reply_message_id=reply_message_id)
+                                               binding_id=grant["connection_id"], reply_message_id=reply_message_id,
+                                               after_id=after_id)
     # An operator can revoke access while the remote GET is in progress.
     for scope in ("messages.send", "customer_conversations.read"):
         current = _connection(request, scope)
@@ -84,3 +86,9 @@ async def provider_message(client_request_id: str, request: Request):
 @router.get("/messages/requests/{client_request_id}/provider-reply")
 async def provider_reply(client_request_id: str, request: Request, message_id: int = Query(gt=0, le=2_147_483_647)):
     return await _provider_evidence(client_request_id, request, message_id)
+
+
+@router.get("/messages/requests/{client_request_id}/provider-replies")
+async def provider_replies(client_request_id: str, request: Request,
+                           after_id: int = Query(default=0, ge=0, le=9_223_372_036_854_775_807)):
+    return await _provider_evidence(client_request_id, request, after_id=after_id)

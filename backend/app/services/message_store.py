@@ -169,6 +169,29 @@ def ensure_messages_schema() -> None:
                 """
             )
             conn.execute("DROP TABLE kellai_channel_inbox_legacy_tenant")
+        # The host cursor follows committed ingress order. A late provider ID or
+        # a VACUUM must not make a newly arrived reply disappear behind it.
+        if not any(col[1] == "reply_cursor" for col in conn.execute("PRAGMA table_info(kellai_channel_inbox)")):
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            if not any(col[1] == "reply_cursor" for col in conn.execute("PRAGMA table_info(kellai_channel_inbox)")):
+                conn.execute("ALTER TABLE kellai_channel_inbox ADD COLUMN reply_cursor INTEGER")
+                conn.execute("UPDATE kellai_channel_inbox SET reply_cursor=rowid "
+                             "WHERE channel_type='chatwoot' AND direction='inbound'")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_inbox_reply_cursor "
+                     "ON kellai_channel_inbox(reply_cursor) WHERE reply_cursor IS NOT NULL")
+        conn.execute("""CREATE INDEX IF NOT EXISTS idx_inbox_contact_reply_page ON kellai_channel_inbox(
+            team_id, contact_id, CASE WHEN json_valid(metadata_json)
+                THEN json_extract(metadata_json, '$.reply_to_provider_message_id') END, reply_cursor
+        ) WHERE reply_cursor IS NOT NULL""")
+        conn.execute("""CREATE TRIGGER IF NOT EXISTS kellai_inbound_reply_cursor
+            AFTER INSERT ON kellai_channel_inbox
+            WHEN NEW.channel_type='chatwoot' AND NEW.direction='inbound' AND NEW.reply_cursor IS NULL
+            BEGIN
+                UPDATE kellai_channel_inbox SET reply_cursor=(
+                    SELECT COALESCE(MAX(reply_cursor), 0)+1 FROM kellai_channel_inbox WHERE reply_cursor IS NOT NULL
+                ) WHERE rowid=NEW.rowid;
+            END""")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_messages_team_customer "
             "ON kellai_messages(team_id, customer_id)"
@@ -639,6 +662,30 @@ def push_inbox(
             ),
         )
     return mid
+
+
+def list_chatwoot_reply_candidates(*, team_id: int, contact_id: str, original_id: str, after: int,
+                                   limit: int = 50) -> dict[str, Any]:
+    """Read candidates in a stable order; the caller must verify them with the provider."""
+    team_id = _effective_team_id(team_id)
+    with _connect() as conn:
+        rows = conn.execute(
+            """SELECT reply_cursor, metadata_json FROM kellai_channel_inbox
+               WHERE team_id=? AND contact_id=? AND channel_type='chatwoot' AND direction='inbound'
+                 AND reply_cursor>? AND CASE WHEN json_valid(metadata_json)
+                     THEN json_extract(metadata_json, '$.reply_to_provider_message_id') END=?
+               ORDER BY reply_cursor LIMIT ?""", (team_id, contact_id, after, original_id, limit + 1),
+        ).fetchall()
+    page = rows[:limit]
+    replies = []
+    for row in page:
+        metadata = json.loads(row["metadata_json"])
+        sender, mid = metadata.get("provider_contact_id"), metadata.get("provider_message_id")
+        if (type(sender) is int and sender > 0 and isinstance(mid, str) and 0 < len(mid) <= 10
+                and mid.isascii() and mid.isdecimal() and 0 < int(mid) <= 2_147_483_647):
+            replies.append({"cursor_id": row["reply_cursor"], "provider_message_id": int(mid),
+                            "provider_contact_id": str(sender)})
+    return {"replies": replies, "has_more": len(rows) > limit, "next_after_id": page[-1]["reply_cursor"] if page else after}
 
 
 def list_inbox(
