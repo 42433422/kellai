@@ -32,8 +32,6 @@
       "../../backend/dist/kellai-backend": "backend/kellai-backend"
     },
     "macOS": {
-      "entitlements": "Entitlements.plist",
-      "infoPlist": "Info.plist",
       "minimumSystemVersion": "11.0",
       "signingIdentity": "Developer ID Application: jialong Li (G26WSH472M)"
     },

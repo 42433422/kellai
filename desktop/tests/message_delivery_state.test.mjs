@@ -213,43 +213,31 @@ test('labels only promote platform receipts after ledger acceptance', () => {
   }
 });
 
-test('native send is fenced when account changes during prepare', async () => {
+test('Douyin uses the authenticated channel API and never dispatches a native nickname', async () => {
   window.__TAURI_INTERNALS__ = {};
-  __deliveryHarness.post = async (_url, body, config) => {
-    assert.equal(config.expectedAccount, '7:1');
-    __deliveryHarness.account = '8:2';
-    return response({ request_id: body.client_request_id, dispatch_allowed: true, delivery_token: 'original-token' });
-  };
-  await assert.rejects(api.sendMessage(7, 'douyin', 'native-contact', 'hello'), /账号已切换/);
-});
-
-test('known native result resumes under original account without another native send', async () => {
-  window.__TAURI_INTERNALS__ = {};
-  let invokes = 0;
-  let completed = 0;
-  __deliveryHarness.invoke = async () => {
-    invokes += 1;
-    __deliveryHarness.account = '8:2';
-    return { success: true, source: 'douyin_desktop_automation', message_sent: true, contact_id: 'native-contact' };
-  };
+  const calls = [];
   __deliveryHarness.post = async (url, body, config) => {
-    if (config.expectedAccount !== __deliveryHarness.account) throw new Error('account changed');
-    if (url.endsWith('/prepare')) return response({ request_id: body.client_request_id,
-      status: 'sending', persisted: false, dispatch_allowed: true, delivery_token: 'original-token' });
-    completed += 1;
-    assert.equal(body.delivery_token, 'original-token');
+    calls.push(url);
+    assert.equal(config.expectedAccount, '7:1');
+    assert.equal(body.contact_id, 'stable-id');
+    assert.equal(body.contact_name, undefined);
     return response(accepted(body.client_request_id));
   };
-  await assert.rejects(api.sendMessage(7, 'douyin', 'native-contact', 'hello', '',
-    { clientRequestId: 'auto:known-native-result', expectedAccount: '7:1' }), /账号已切换/);
-  await api.flushNativeCompletions('8:2');
-  assert.equal(completed, 0);
-  __deliveryHarness.account = '7:1';
-  await api.flushNativeCompletions('7:1');
-  await api.flushNativeCompletions('7:1');
-  assert.equal(invokes, 1);
-  assert.equal(completed, 1);
-  assert.equal(localStorage.values.size, 0, 'native token/result must not be persisted to browser storage');
+  assert.equal((await api.sendMessage(7, 'douyin', 'stable-id', 'hello', '同名')).status, 'accepted');
+  assert.deepEqual(calls, ['/api/kellai/messages/send']);
+});
+
+test('a desktop-only target leaves unknown sends alone and reports a confirmed unused request', async () => {
+  window.__TAURI_INTERNALS__ = {};
+  __deliveryHarness.post = async () => {
+    throw { response: { status: 409, data: { error: 'requires_desktop_execution' } } };
+  };
+  __deliveryHarness.get = async () => { throw { response: { status: 503 } }; };
+  await assert.rejects(api.sendMessage(7, 'douyin', 'stable-id', 'hello'), /未确认/);
+  assert.equal(localStorage.values.size, 1);
+  __deliveryHarness.get = async () => { throw { response: { status: 404 } }; };
+  await assert.rejects(api.sendMessage(7, 'douyin', 'stable-id', 'hello'), /手动处理/);
+  assert.equal(localStorage.values.size, 0);
 });
 
 test('inbox synchronization carries its captured account', async () => {

@@ -112,14 +112,16 @@ def prepare_desktop(body: Any, request: Request) -> dict:
         raise HTTPException(status_code=422, detail="准备发送时不能提交执行回执")
     team_id = int(user["team_id"])
     with tenant_scope(team_id):
-        _channel(body.channel_type)
-        message = _message(body, user)
         _reject_legacy_auto_send(body)
-        try:
-            receipt = outbound_delivery.prepare_external(
-                message, idempotency_key=body.client_request_id, team_id=team_id)
-        except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        receipt = outbound_delivery.get_delivery(body.client_request_id, team_id=team_id)
+        if receipt is None:
+            raise HTTPException(status_code=409, detail="requires_desktop_execution")
+        if not outbound_delivery.delivery_matches(
+            body.client_request_id, team_id=team_id, customer_id=body.customer_id,
+            channel_type=body.channel_type, contact_id=body.contact_id,
+            content=body.content, auto_reply_inbound_id=body.auto_reply_inbound_id,
+        ):
+            raise HTTPException(status_code=409, detail="回执与原发送请求不符")
     return {"success": True, "data": receipt}
 
 
@@ -144,6 +146,12 @@ async def send(body: Any, *, user: dict, request: Request | None = None, native_
                     content=body.content, auto_reply_inbound_id=body.auto_reply_inbound_id,
                 ):
                     raise HTTPException(status_code=409, detail="回执与原发送请求不符")
+                if result.get("success") is True:
+                    previous = outbound_delivery.get_delivery(body.client_request_id, team_id=team_id)
+                    if not previous or previous["status"] != "accepted":
+                        # A legacy click records a local action, with no upstream acceptance evidence.
+                        result = {**result, "success": False, "delivery_state": "unknown", "message_id": "",
+                                  "definitely_not_sent": False, "error": "桌面操作已记录，平台结果待核对"}
                 receipt = outbound_delivery.complete_external(
                     idempotency_key=body.client_request_id, delivery_token=body.delivery_token,
                     result=result, team_id=team_id,

@@ -13,7 +13,7 @@ import { useFinanceStore } from "./stores/financeStore";
 import { useOpenPlatformStore } from "./stores/openPlatformStore";
 import { Loader2 } from "lucide-react";
 import { sendWorkforceHeartbeat } from "./api/workforce";
-import { flushNativeCompletions, syncInboxMessages } from "./api/messages";
+import { syncInboxMessages } from "./api/messages";
 import { currentAccountKey } from "./api/client";
 import { ROUTER_BASENAME } from "./utils/routing";
 
@@ -178,9 +178,6 @@ function ChannelSyncBridge() {
       if (!isCurrent() || running) return;
       running = true;
       try {
-        // 同步收件箱，并补交此前已执行操作的回执。
-        await flushNativeCompletions(accountKey);
-        if (!isCurrent()) return;
         await syncInboxMessages("douyin", 50, accountKey).catch(() => undefined);
       } catch {
         // 后台任务静默重试，避免干扰正在操作的坐席界面。

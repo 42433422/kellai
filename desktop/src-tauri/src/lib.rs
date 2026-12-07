@@ -8,10 +8,6 @@ use std::time::Duration;
 
 use tauri::Manager;
 
-mod douyin_automation;
-#[cfg(target_os = "macos")]
-mod douyin_native_macos;
-
 const BACKEND_PORT: u16 = 8793;
 
 #[derive(Default)]
@@ -158,19 +154,9 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             start_bundled_backend(app.handle())?;
-            #[cfg(target_os = "macos")]
-            {
-                douyin_automation::request_accessibility_permission_native();
-            }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            greet,
-            open_xcmax_desktop,
-            douyin_automation::douyin_desktop_send,
-            douyin_automation::open_accessibility_settings,
-            douyin_automation::request_accessibility_permission,
-        ])
+        .invoke_handler(tauri::generate_handler![greet, open_xcmax_desktop])
         .build(tauri::generate_context!())
         .expect("error while running tauri application");
 

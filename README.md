@@ -22,11 +22,9 @@ flowchart TD
   A --> O["outbox 与稳定请求号"]
   O --> T{"目标传输"}
   T --> G
-  T --> N["本机原生执行租约"]
-  N --> P
+  T --> N["需 XCAGI 核对身份或人工处理"]
   G --> P
   G --> R["受理与真实状态回执"]
-  N --> R
   R --> O
   O --> C
   C --> U
@@ -44,7 +42,7 @@ flowchart TD
 | 发送入口 | 校验用户、团队、真实客户、稳定目标和原请求身份 | `services/messaging.py` |
 | outbox | 以团队和请求号去重；保存受理结果并修复会话投影；未知结果不盲重发 | `services/outbound_delivery.py` |
 | worker | 同步已授权收件箱，定期核对历史未决发送 | `services/channel_worker.py` |
-| 原生执行 | 只有本机授权 prepare 能获得一次执行令牌；完成后提交受限回执 | `desktop/src/api/messages.ts`、`deliveryState.ts` |
+| 原生执行 | 网页会话需宿主核对稳定身份；历史本机请求仅供回读及补交原结果 | `desktop/src/api/messages.ts`、`deliveryState.ts` |
 | XCMAX 授权桥 | 固定 loopback、只读默认、显式发送 scope、批准人撤销校验 | `services/xcmax_integration.py`、`api/xcmax_channels.py` |
 
 ## 本轮确认的缺口及处理
@@ -63,7 +61,7 @@ flowchart TD
 | C10 | 20 条历史会话可能被分批自动回复，演示消息也可入队 | 所有渠道入站只入消息库。桌面与后台均不再认领或生成自动回复。`test_auto_reply_runtime.py` |
 | C11 | 生成期间新消息/人工回复/阶段变化不能取消旧草稿 | 生成完成和 begin_delivery 都核验原消息、当前客户、阶段与后续消息；原消息时间 900 秒窗口，最多允许 60 秒平台时钟偏差 |
 | C12 | 多 worker 与前端重复重试会多发；超时被当失败重发 | SQLite 租约和 outbox 唯一请求号；一个请求只放行一次渠道调用；unknown 只查询。`test_delivery_runtime.py` |
-| C13 | 原生执行结果可伪造、重复领取或换号上报；恢复记录损坏后可能重新外发 | prepare/complete 绑定令牌及原请求；已知执行结果恢复仅上报回执，不再次操作设备；请求存储读取或解析失败时停止新外发。`desktop/tests/message_delivery_state.test.mjs` |
+| C13 | 原生执行结果可伪造、重复领取或换号上报；恢复记录损坏后可能重新外发 | 旧令牌仅供补交原回执；新请求不核发桌面操作令牌；请求存储读取或解析失败时停止新外发。`desktop/tests/message_delivery_state.test.mjs` |
 | C14 | 抖音 bridge 无幂等、递归远端、云端客户 ID 与桌面混用 | 透传同一个 request ID；云端独立账本和稳定联系人解析；内部执行禁止回环与 native。`test_messaging_api.py` |
 | C15 | 云 worker 抢走 relay inbox；hybrid 渠道永远不由 API worker 处理 | relay 角色不消费抖音游标；普通 CRM 按真实目标在领租约前分流 API/native。`test_channel_worker.py` |
 | C16 | 企微取 token 自锁，suite 入站可用但出站未复用授权 | 修复锁递归，复用 tenant suite token/agent，并保留内部成员的实际能力范围。`test_channel_gateway.py` |
@@ -148,7 +146,7 @@ XCMAX 消息副驾驶沿 `chat_completion_openai_format(profile="customer_copilo
 | `POST /api/kellai/channels/sync-inbox` | 从当前团队渠道接入持久消息；relay 不抢桌面游标 |
 | `POST /api/kellai/messages/send` | 登录用户、已绑定真实客户、稳定 `client_request_id` 的文本发送 |
 | `GET /api/kellai/messages/requests/{client_request_id}` | 查询原发送请求，不产生第二次外发 |
-| `POST /api/kellai/messages/prepare` | 仅本机原生桌面执行申请一次令牌 |
+| `POST /api/kellai/messages/prepare` | 旧客户端按原请求核对；新桌面操作由宿主处理 |
 | `POST /api/kellai/webhook/chatwoot/{team_id}` | Chatwoot 签名回调，绑定一个 gateway/account/inbox |
 | `/api/kellai/webhook/wechat/{team_id}` | 公众号明文服务器验证及签名消息 |
 | `/api/kellai/webhook/wework` | 企微既有 AES/suite 授权入口 |
@@ -176,7 +174,7 @@ npm ci --ignore-scripts --no-audit --no-fund
 npm run dev
 ```
 
-后端的渠道 worker 同步入站消息并核对历史回执。桌面端补交已执行操作的回执。旧配置中的自动回复开关已退役；旧客户端查询任务时收到空列表。桥接服务器配置 `KELLAI_DOUYIN_BRIDGE_KEY`（或兼容的 WeCom bridge key）后，Douyin inbox 仅供客户端拉取，不能被云 CRM worker 或手动 sync 消费。
+后端的渠道 worker 同步入站消息并核对历史回执。已持有历史令牌的旧客户端可补交操作记录。旧配置中的自动回复开关已退役；旧客户端查询任务时收到空列表。桥接服务器配置 `KELLAI_DOUYIN_BRIDGE_KEY`（或兼容的 WeCom bridge key）后，Douyin inbox 仅供客户端拉取，不能被云 CRM worker 或手动 sync 消费。
 
 Docker 使用根目录 `docker-compose.yml`，主机仅绑定 `127.0.0.1:8793`，容器监听 8790。公网回调由部署方既有 HTTPS 代理接入。生产强制认证；现有 JSON CRM/配置层采用单进程，不能随意增加 uvicorn workers。Docker 运行依赖来自 `backend/requirements.lock`，由 `uv.lock` 导出；容器构建与健康/401 验证已加入 CI，本地无 Docker 时不得记录成构建已通过。
 
