@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import secrets
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -43,13 +45,27 @@ def _read_path(path: Path) -> dict[str, Any]:
 
 def _write(value: dict[str, Any]) -> None:
     path = _store_path()
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(path)
+    connection = value.get("connection")
+    if isinstance(connection, dict) and "access_token" in connection:
+        connection = dict(connection)
+        token = connection.pop("access_token")
+        if isinstance(token, str) and token:
+            connection["access_token_sha256"] = hashlib.sha256(token.encode()).hexdigest()
+        value = {**value, "connection": connection}
+
+    temporary = None
     try:
-        path.chmod(0o600)
-    except OSError:
-        pass
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, prefix=".pairing-", delete=False
+        ) as stream:
+            temporary = Path(stream.name)
+            json.dump(value, stream, ensure_ascii=False, indent=2)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def _xcmax_base() -> str:
@@ -254,21 +270,37 @@ def authorize_access_token(token: str, required_scope: str) -> dict[str, Any]:
                 if isinstance(connection, dict):
                     candidates.append((team_id, connection))
         legacy_path = base_data_root() / "integrations" / "xcmax.json"
-        legacy_connection = _read_path(legacy_path).get("connection")
-        legacy_team_id = infer_legacy_owner_team_id()
-        if isinstance(legacy_connection, dict) and legacy_team_id > 0:
-            candidates.append((legacy_team_id, legacy_connection))
+        if legacy_path.is_file():
+            legacy_team_id = infer_legacy_owner_team_id()
+            owner_root = tenant_root / str(legacy_team_id)
+            # A migrated team's current file (including a disconnect) is authoritative.
+            if (legacy_team_id > 0
+                    and not (owner_root / "integrations/xcmax.json").exists()
+                    and not (owner_root / ".legacy-tenant-migration-v1.json").exists()):
+                legacy = _read_path(legacy_path).get("connection")
+                if isinstance(legacy, dict):
+                    candidates.append((legacy_team_id, legacy))
 
-    connection: dict[str, Any] | None = None
-    matched_team_id = 0
-    for candidate_team_id, candidate in candidates:
-        expected = str(candidate.get("access_token") or "")
-        if token and expected and secrets.compare_digest(token, expected):
-            connection = dict(candidate)
-            matched_team_id = int(candidate_team_id)
-            break
-    if connection is None:
+    if not token:
         raise HTTPException(status_code=401, detail="XCMAX 本地访问令牌无效")
+    presented = hashlib.sha256(token.encode()).hexdigest()
+    matches = []
+    for candidate_team_id, candidate in candidates:
+        if "team_id" in candidate and str(candidate["team_id"]) != str(candidate_team_id):
+            continue
+        digest = candidate.get("access_token_sha256")
+        if digest is None:
+            legacy_token = candidate.get("access_token")
+            if not isinstance(legacy_token, str) or not legacy_token:
+                continue
+            digest = hashlib.sha256(legacy_token.encode()).hexdigest()
+        if isinstance(digest, str) and digest.isascii() and secrets.compare_digest(presented, digest):
+            matches.append((candidate_team_id, candidate))
+    if len(matches) != 1:
+        raise HTTPException(status_code=401, detail="XCMAX 本地访问令牌无效")
+    matched_team_id, original = matches[0]
+    connection = {key: value for key, value in original.items()
+                  if key not in {"access_token", "access_token_sha256"}}
     if required_scope not in set(connection.get("authorized_scopes") or []):
         raise HTTPException(status_code=403, detail="该数据权限未授权")
     connection["team_id"] = matched_team_id
