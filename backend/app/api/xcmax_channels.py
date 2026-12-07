@@ -1,6 +1,6 @@
 """Explicitly scoped local channel access for the installed XCMAX module."""
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.services.tenant_context import tenant_scope
@@ -60,18 +60,27 @@ def message_receipt(client_request_id: str, request: Request):
         return receipt(client_request_id, user=connection["actor"])
 
 
-@router.get("/messages/requests/{client_request_id}/provider-message")
-async def provider_message(client_request_id: str, request: Request):
+async def _provider_evidence(client_request_id: str, request: Request, reply_message_id: int | None = None):
     from app.services.messaging import read_provider_message
 
     grant = _connection(request, "messages.send")
     _connection(request, "customer_conversations.read")
     with tenant_scope(int(grant["team_id"])):
         evidence = await read_provider_message(client_request_id, user=grant["actor"],
-                                               binding_id=grant["connection_id"])
+                                               binding_id=grant["connection_id"], reply_message_id=reply_message_id)
     # An operator can revoke access while the remote GET is in progress.
     for scope in ("messages.send", "customer_conversations.read"):
         current = _connection(request, scope)
         if (current["team_id"], current["connection_id"]) != (grant["team_id"], grant["connection_id"]):
             raise HTTPException(status_code=403, detail="授权归属已变更")
     return {"success": True, "data": evidence}
+
+
+@router.get("/messages/requests/{client_request_id}/provider-message")
+async def provider_message(client_request_id: str, request: Request):
+    return await _provider_evidence(client_request_id, request)
+
+
+@router.get("/messages/requests/{client_request_id}/provider-reply")
+async def provider_reply(client_request_id: str, request: Request, message_id: int = Query(gt=0, le=2_147_483_647)):
+    return await _provider_evidence(client_request_id, request, message_id)

@@ -200,7 +200,8 @@ def receipt(request_id: str, *, user: dict) -> dict:
     return {"success": True, "data": result}
 
 
-async def read_provider_message(request_id: str, *, user: dict, binding_id: str) -> dict:
+async def read_provider_message(request_id: str, *, user: dict, binding_id: str,
+                                reply_message_id: int | None = None) -> dict:
     """Read the upstream message using the original, tenant-scoped outbound intent."""
     import httpx
     from app.channels import ChannelRegistry
@@ -237,11 +238,28 @@ async def read_provider_message(request_id: str, *, user: dict, binding_id: str)
     if (not row or not isinstance(attrs, dict) or attrs.get("kellai_request_id") != request_id
             or row.get("content") != payload["content"] or row.get("private") is not False):
         raise HTTPException(status_code=409, detail="上游消息与原请求、收件人或正文不一致")
-    return {"source": "chatwoot_api", "channel_type": "chatwoot", "request_id": attrs["kellai_request_id"],
-            "provider_message_id": str(row["id"]), "provider_state": row["status"],
-            "contact_id": settings.target(row["conversation_id"]), "content": row["content"],
-            "direction": "outbound", "gateway_id": settings.gateway_id, "account_id": settings.account_id,
-            "inbox_id": row["inbox_id"], "conversation_id": row["conversation_id"]}
+    identity = {"source": "chatwoot_api", "channel_type": "chatwoot", "request_id": attrs["kellai_request_id"],
+                "contact_id": settings.target(row["conversation_id"]), "gateway_id": settings.gateway_id,
+                "account_id": settings.account_id, "inbox_id": row["inbox_id"], "conversation_id": row["conversation_id"]}
+    if reply_message_id is None:
+        return {**identity, "provider_message_id": str(row["id"]), "provider_state": row["status"],
+                "content": row["content"], "direction": "outbound"}
+    metadata = payload["metadata"]
+    if (row["status"] == "failed" or not original_binding or not metadata.get("host_task_id")
+            or not metadata.get("host_approval_id")):
+        raise HTTPException(status_code=409, detail="原发送请求缺少已绑定的宿主任务或可核对的发送结果")
+    try:
+        reply = await adapter.message_reply(conversation_id, reply_message_id, row["id"])
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail="原账号或会话无法核对") from exc
+    except (httpx.HTTPError, ChannelHTTPError) as exc:
+        raise HTTPException(status_code=502, detail="无法读取渠道回复原件") from exc
+    if reply is None or registry.get("chatwoot") is not adapter:
+        raise HTTPException(status_code=409, detail="无法核对原消息的明确回复及发件身份")
+    return {**identity, "task_id": metadata["host_task_id"], "approval_id": metadata["host_approval_id"],
+            "provider_message_id": str(reply["id"]), "reply_to_provider_message_id": str(row["id"]),
+            "message_id": f"chatwoot:{settings.gateway_id}:{settings.account_id}:{settings.inbox_id}:{reply['id']}",
+            "provider_contact_id": str(reply["sender"]["id"]), "content": reply["content"], "direction": "inbound"}
 
 
 async def send_douyin_bridge(body: Any) -> dict:

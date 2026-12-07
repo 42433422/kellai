@@ -420,6 +420,9 @@ def test_host_queries_chatwoot_raw_message_read_only(product, monkeypatch):
     row = {"id": 91, "inbox_id": 11, "conversation_id": 23, "message_type": "outgoing", "private": False,
            "content": body["content"], "content_attributes": {"kellai_request_id": body["client_request_id"]},
            "status": "delivered"}
+    inbound = {"id": 92, "inbox_id": 11, "conversation_id": 23, "message_type": 0, "private": False,
+               "content": "  reply  ", "content_attributes": {"in_reply_to": 91}, "sender": {"type": "contact", "id": 53}}
+    inbound_changes = {}
     altered = {}
     calls = []
 
@@ -428,6 +431,8 @@ def test_host_queries_chatwoot_raw_message_read_only(product, monkeypatch):
         if request.url.path.endswith("/messages"):
             if request.method == "POST":
                 return httpx.Response(200, json=row)
+            if request.url.params.get("after") == "92":
+                return httpx.Response(200, json={"payload": [{**inbound, **inbound_changes}]})
             return httpx.Response(200, json={"payload": [{**row, **altered}]})
         return httpx.Response(200, json={"id": 23, "inbox_id": 11})
 
@@ -452,5 +457,26 @@ def test_host_queries_chatwoot_raw_message_read_only(product, monkeypatch):
         altered.clear()
         altered.update(change)
         assert product.client.get(path, headers=headers).status_code == 409
+    altered.clear()
+    reply_path = base + "/requests/request-one/provider-reply"
+    reply_params = {"message_id": 92}
+    assert product.client.get(reply_path, headers=headers).status_code == 422
+    verified = product.client.get(reply_path, params=reply_params, headers=headers)
+    assert verified.status_code == 200, verified.text
+    gateway = target.split(":")[1]
+    assert verified.json()["data"] == {"source": "chatwoot_api", "channel_type": "chatwoot",
+        "direction": "inbound", "gateway_id": gateway, "account_id": 7, "inbox_id": 11, "conversation_id": 23,
+        "request_id": "request-one", "task_id": "task-42", "approval_id": "approval-17",
+        "provider_message_id": "92", "reply_to_provider_message_id": "91", "provider_contact_id": "53",
+        "message_id": f"chatwoot:{gateway}:7:11:92", "content": "  reply  ", "contact_id": target}
+    for change in ({"conversation_id": 55}, {"inbox_id": 12}, {"content_attributes": {"in_reply_to": 90}},
+                   {"sender": {"id": 53, "type": "user"}}, {"sender": {"id": True, "type": "contact"}},
+                   {"private": True}, {"message_type": True}, {"message_type": "outgoing"}, {"content": None}):
+        inbound_changes.clear()
+        inbound_changes.update(change)
+        assert product.client.get(reply_path, params=reply_params, headers=headers).status_code == 409
+    inbound_changes.clear()
+    altered["status"] = "failed"
+    assert product.client.get(reply_path, params=reply_params, headers=headers).status_code == 409
     assert calls.count("POST") == 1
     asyncio.run(transport.aclose())

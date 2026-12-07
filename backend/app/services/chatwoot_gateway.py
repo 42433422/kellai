@@ -94,6 +94,10 @@ def store_event(payload: dict, *, settings: ChatwootSettings, team_id: int, deli
         # invent a response to an unread attachment.
         attachments = payload.get("attachments") or []
         metadata["attachments"] = attachments
+        attrs = payload.get("content_attributes")
+        reply_id = attrs.get("in_reply_to") if isinstance(attrs, dict) else None
+        if type(reply_id) is int and reply_id > 0:
+            metadata["reply_to_provider_message_id"] = str(reply_id)
         mid = push_inbox(
             "chatwoot", contact_id=target, direction="inbound", content=str(content or ""),
             contact_name=str(sender.get("name") or target),
