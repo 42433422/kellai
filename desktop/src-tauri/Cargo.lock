@@ -1855,10 +1855,6 @@ dependencies = [
 name = "kellai-desktop"
 version = "1.0.1"
 dependencies = [
- "core-foundation",
- "core-foundation-sys",
- "serde",
- "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-opener",

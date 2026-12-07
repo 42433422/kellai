@@ -306,27 +306,35 @@ def test_pairing_token_is_not_a_remote_api_key(product):
     remote.close()
 
 
-def test_native_execution_requires_durable_single_use_reservation(product):
+def test_retired_native_sender_only_accepts_existing_receipts(product):
+    from app.api.routes import ChannelSendMessageBody
+    from app.services import messaging, outbound_delivery
+
     headers = {**product.headers[0], "X-Kellai-Desktop-Delivery": "1"}
     body = {**product.body, "channel_type": "douyin"}
-    prepared = product.client.post("/api/kellai/messages/prepare", json=body, headers=headers)
-    assert prepared.status_code == 200, prepared.text
-    reservation = prepared.json()["data"]
-    assert reservation["dispatch_allowed"] and reservation["delivery_token"]
-    repeated = product.client.post("/api/kellai/messages/prepare", json=body, headers=headers).json()["data"]
-    assert not repeated["dispatch_allowed"] and "delivery_token" not in repeated
+    user = product.accounts[0]["user"]
+    team = int(user["team_id"])
+    denied = product.client.post("/api/kellai/messages/prepare", json=body, headers=headers)
+    assert denied.status_code == 409 and denied.json()["error"] == "requires_desktop_execution"
+    assert outbound_delivery.get_delivery(body["client_request_id"], team_id=team) is None
+    # Simulate an already-issued lease that predates this upgrade.
+    with tenant_scope(team):
+        message = messaging._message(ChannelSendMessageBody(**body), user)
+        historical = outbound_delivery.prepare_external(message, idempotency_key=body["client_request_id"], team_id=team)
+        config_store.save("douyin", {}, enabled=False)
+    existing = product.client.post("/api/kellai/messages/prepare", json=body, headers=headers).json()["data"]
+    assert existing["dispatch_allowed"] is False and "delivery_token" not in existing
     result = {"success": True, "source": "douyin_desktop_automation", "message_sent": True, "contact_id": "stable-chat"}
     forged = product.client.post("/api/kellai/messages/send", json={**body, "desktop_result": result}, headers=headers)
     assert forged.status_code == 409
-    # Recording an already executed native result remains valid after disabling
-    # the channel; no new external execution is permitted.
-    with tenant_scope(int(product.accounts[0]["user"]["team_id"])):
-        config_store.save("douyin", {}, enabled=False)
-    completed = product.client.post("/api/kellai/messages/send",
-        json={**body, "desktop_result": result, "delivery_token": reservation["delivery_token"]}, headers=headers)
-    assert completed.status_code == 200, completed.text
-    assert completed.json()["data"]["status"] == "accepted"
-    assert completed.json()["data"]["persisted"]
+    old = {**body, "desktop_result": result, "delivery_token": historical["delivery_token"]}
+    for _ in range(2):
+        completed = product.client.post("/api/kellai/messages/send", json=old, headers=headers)
+        assert completed.status_code == 200, completed.text
+        receipt = completed.json()["data"]
+        assert receipt["channel_result"]["message_sent"] is True
+        assert receipt["status"] == "unknown" and not receipt["provider_message_id"]
+        assert not receipt["dispatch_allowed"]
     assert not product.calls
 
 

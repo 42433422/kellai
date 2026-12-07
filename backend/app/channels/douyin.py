@@ -15,10 +15,8 @@
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
-import os
 from datetime import datetime, timezone
 from typing import Any
 
@@ -117,20 +115,7 @@ class DouyinAdapter(ChannelAdapter):
             team_id=team_id,
         )
         if desktop_target:
-            if kwargs.get("_bridge_local_execution"):
-                return send_error("requires_desktop_execution", definitely_not_sent=True)
-            from app.services.douyin_desktop_automation import (
-                automation_enabled,
-                send_message as send_desktop_message,
-            )
-
-            if automation_enabled(team_id=team_id, source=desktop_target["source"]):
-                return await asyncio.to_thread(
-                    send_desktop_message,
-                    contact_name=desktop_target["contact_name"],
-                    contact_id=contact_id,
-                    content=content,
-                )
+            return send_error("requires_desktop_execution", definitely_not_sent=True)
 
         if not self._is_configured():
             return {"success": False, "message_id": "", "error": _UNCONFIGURED_MSG, "delivery_state": "failed", "definitely_not_sent": True}
@@ -274,13 +259,7 @@ class DouyinAdapter(ChannelAdapter):
             except Exception:
                 logger.debug("从抖音网页联系人表解析昵称失败", exc_info=True)
 
-        explicitly_enabled = os.environ.get(
-            "KELLAI_DOUYIN_DESKTOP_AUTOMATION",
-            "",
-        ).strip().lower() in {"1", "true", "yes", "on"}
-        if not source and explicitly_enabled:
-            source = "manual"
-        if not resolved_name or not source:
+        if not source:
             return None
         return {"contact_name": resolved_name, "source": source}
 

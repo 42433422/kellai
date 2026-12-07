@@ -1,5 +1,4 @@
 import api, { currentAccountKey } from './client';
-import { invoke } from '@tauri-apps/api/core';
 import { clearPendingDelivery, readPendingDelivery } from './deliveryState';
 
 /** 消息未读汇总响应 */
@@ -108,42 +107,12 @@ export const getDeliveryReceiptForView = async (
   return receipt;
 };
 
-// Only request IDs and hashes survive a refresh. No message text, credentials
-// or single-use native execution tokens are written to browser storage.
-const nativeCompletions = new Map<string, Record<string, unknown>>();
-
-/** Restore a known native result after an interrupted HTTP response or login switch.
- * This submits only the original receipt; it never executes a native send.
- */
-export const flushNativeCompletions = async (accountKey = currentAccountKey()): Promise<void> => {
-  if (!accountKey || currentAccountKey() !== accountKey) return;
-  for (const [nativeKey, body] of nativeCompletions) {
-    if (!nativeKey.startsWith(`${accountKey}:`)) continue;
-    if (currentAccountKey() !== accountKey) return;
-    try {
-      const response = await api.post('/api/kellai/messages/send', body, {
-        expectedAccount: accountKey, timeout: 45_000, skipErrorToast: true, skipLoading: true,
-        headers: { 'X-Kellai-Desktop-Delivery': '1' },
-      });
-      const receipt = response.data.data as DeliveryReceipt;
-      if (receipt.request_id !== body.client_request_id || receipt.status === 'sending') continue;
-      // The ledger now owns this result, including an explicit unknown result.
-      nativeCompletions.delete(nativeKey);
-      if (receipt.status === 'failed' || (receipt.status === 'accepted' && receipt.persisted)) {
-        const storageKey = `kellai:delivery:${accountKey}:${body.customer_id}:${body.channel_type}:${body.contact_id}`;
-        clearPendingDelivery(localStorage, storageKey, receipt.request_id);
-      }
-    } catch { /* Keep the original in-memory receipt for this account's next poll. */ }
-  }
-};
-
-/** Reserve a stable request before either HTTP or native execution. */
 export const sendMessage = async (
   customerId: number,
   channelType: string,
   contactId: string,
   content: string,
-  contactName = '',
+  _contactName = '',
   options?: { clientRequestId?: string; expectedAccount?: string },
 ): Promise<DeliveryReceipt> => {
   const accountKey = options?.expectedAccount || currentAccountKey();
@@ -174,11 +143,9 @@ export const sendMessage = async (
     client_request_id: requestId,
   };
   const config = { timeout: 45_000, expectedAccount: accountKey, skipErrorToast: true };
-  const nativeKey = `${accountKey}:${requestId}`;
   const finish = (receipt: DeliveryReceipt): DeliveryReceipt => {
     if (receipt.status === 'accepted' && receipt.persisted) {
       if (!options?.clientRequestId) clearPendingDelivery(localStorage, storageKey, requestId);
-      nativeCompletions.delete(nativeKey);
       return receipt;
     }
     if (receipt.status === 'failed' && !options?.clientRequestId) clearPendingDelivery(localStorage, storageKey, requestId);
@@ -186,36 +153,22 @@ export const sendMessage = async (
       ? '渠道已受理，本地记录正在恢复，请查询原请求回执' : deliveryLabel(receipt)), receipt);
   };
   try {
-    const isNative = channelType === 'douyin' && typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-    if (isNative) {
-      const nativeConfig = { ...config, headers: { 'X-Kellai-Desktop-Delivery': '1' } };
-      let completedBody = nativeCompletions.get(nativeKey);
-      if (!completedBody) {
-        const prepared = await api.post('/api/kellai/messages/prepare', body, nativeConfig);
-        const reservation = prepared.data.data as DeliveryReceipt;
-        if (!reservation.dispatch_allowed) return finish(reservation);
-        if (currentAccountKey() !== accountKey) throw new MessageSendError('账号已切换，本次桌面发送已停止');
-        let result: Record<string, unknown>;
-        try {
-          result = await invoke<Record<string, unknown>>('douyin_desktop_send', { contactName, contactId, content });
-        } catch (reason) {
-          result = { success: false, source: 'douyin_desktop_automation', contact_id: contactId,
-            delivery_state: 'unknown', error: reason instanceof Error ? reason.message : '桌面执行结果未知' };
-        }
-        completedBody = { ...body, delivery_token: reservation.delivery_token, desktop_result: result };
-        nativeCompletions.set(nativeKey, completedBody);
-      }
-      const response = await api.post('/api/kellai/messages/send', completedBody, nativeConfig);
-      return finish(response.data.data as DeliveryReceipt);
-    }
     const response = await api.post('/api/kellai/messages/send', body, config);
     return finish(response.data.data as DeliveryReceipt);
   } catch (reason: any) {
     if (reason instanceof MessageSendError) throw reason;
     if (currentAccountKey() !== accountKey) throw new MessageSendError('账号已切换，请回到原账号查询发送回执');
-    const receipt = await getDeliveryReceipt(requestId, accountKey).catch(() => null);
+    let missingReceipt = false;
+    const receipt = await getDeliveryReceipt(requestId, accountKey).catch((lookupError) => {
+      missingReceipt = lookupError?.response?.status === 404;
+      return null;
+    });
     if (receipt) return finish(receipt);
     const status = reason?.response?.status;
+    if (status === 409 && reason?.response?.data?.error === 'requires_desktop_execution' && missingReceipt) {
+      if (!options?.clientRequestId) clearPendingDelivery(localStorage, storageKey, requestId);
+      throw new MessageSendError('此会话需要 XCAGI 核对发件账号和收件人。您也可以在抖音中手动处理。');
+    }
     if ([400, 401, 403, 404, 422].includes(status) && !options?.clientRequestId) clearPendingDelivery(localStorage, storageKey, requestId);
     throw new MessageSendError(reason?.response?.data?.error || '发送结果未确认。再次提交将沿用原请求，避免重复发送',
       { request_id: requestId, message_id: '', status: 'unknown', persisted: false });

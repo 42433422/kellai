@@ -32,9 +32,9 @@ CAPABILITIES = {
     "douyin": _cap(receive=True, send=True, transport="hybrid", receive_mode="webhook_or_native_capture",
         readiness="conditional", limitations=[
             "官方私信需相应scope及真实入站会话；miniapp回复需owner/conversation/server_message上下文。",
-            "网页会话的桌面发送需原生运行时，云端无原生运行时时必须拦截。"],
-        transports=["official_api", "remote_bridge", "native_desktop"], native_only=False,
-        native_sources=["douyin_web_portal", "manual"]),
+            "网页会话需由 XCAGI 桌面执行器核对账号和收件人，或在抖音中人工处理。"],
+        transports=["official_api", "remote_bridge"], native_only=False,
+        native_sources=["douyin_web_portal"]),
     "miniprogram": _cap(receive=False, send=True, transport="api", receive_mode="local_inbox_only",
         readiness="outbound_only", limitations=[
             "这里只实现用户订阅的模板通知，不是任意文本私聊；需要template_id和匹配的模板字段。",

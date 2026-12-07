@@ -644,10 +644,10 @@ class TestChannelConfigStore:
 
 
 class TestDouyinAdapter:
-    async def test_web_portal_contact_uses_desktop_sender(self, tmp_db):
+    async def test_web_portal_contact_cannot_be_sent_by_display_name(self, tmp_db):
         from app.channels.base import UnifiedMessage
         from app.channels.douyin import DouyinAdapter
-        from app.services import douyin_desktop_automation, message_store
+        from app.services import message_store
 
         message_store.save_message(
             UnifiedMessage(
@@ -663,36 +663,11 @@ class TestDouyinAdapter:
                 created_at="2026-07-16T12:00:00+00:00",
             )
         )
-        desktop_send = MagicMock(
-            return_value={
-                "success": True,
-                "message_id": "",
-                "source": "douyin_desktop_automation",
-                "message_sent": True,
-            }
-        )
-        with patch.object(
-            douyin_desktop_automation,
-            "automation_enabled",
-            return_value=True,
-        ), patch.object(
-            douyin_desktop_automation,
-            "send_message",
-            desktop_send,
-        ):
-            result = await DouyinAdapter().send_message(
-                "customer-open-id",
-                "桌面回复",
-                team_id=7,
-                customer_id=88,
-            )
-
-        assert result["success"] is True
-        desktop_send.assert_called_once_with(
-            contact_name="真实客户",
-            contact_id="customer-open-id",
-            content="桌面回复",
-        )
+        adapter = DouyinAdapter()
+        with patch.object(adapter, "_get_client", side_effect=AssertionError("unexpected send")):
+            result = await adapter.send_message("customer-open-id", "桌面回复", team_id=7, customer_id=88)
+        assert result["success"] is False and result["definitely_not_sent"] is True
+        assert result["error"] == "requires_desktop_execution"
 
     async def test_unconfigured(self):
         from app.channels.douyin import DouyinAdapter
