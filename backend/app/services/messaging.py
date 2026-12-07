@@ -194,7 +194,7 @@ def receipt(request_id: str, *, user: dict) -> dict:
 
 
 async def read_provider_message(request_id: str, *, user: dict, binding_id: str,
-                                reply_message_id: int | None = None) -> dict:
+                                reply_message_id: int | None = None, after_id: int | None = None) -> dict:
     """Read the upstream message using the original, tenant-scoped outbound intent."""
     import httpx
     from app.channels import ChannelRegistry
@@ -220,6 +220,15 @@ async def read_provider_message(request_id: str, *, user: dict, binding_id: str,
         if not settings.enabled:
             raise ValueError("渠道未启用")
         conversation_id = settings.conversation_id(payload["contact_id"])
+        if after_id is not None:
+            from app.services.message_store import list_chatwoot_reply_candidates
+
+            if (not original_binding or not payload["metadata"].get("host_task_id")
+                    or not payload["metadata"].get("host_approval_id")):
+                raise HTTPException(status_code=409, detail="原消息缺少宿主授权任务")
+            page = list_chatwoot_reply_candidates(team_id=int(user["team_id"]), contact_id=payload["contact_id"],
+                                                  original_id=message_id, after=after_id)
+            return {**page, "source": "kellai_inbox", "request_id": request_id, "contact_id": payload["contact_id"]}
         row = await adapter.message_receipt(conversation_id, int(message_id))
     except ValueError as exc:
         raise HTTPException(status_code=409, detail="原账号或会话无法核对") from exc
