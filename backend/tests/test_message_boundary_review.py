@@ -7,7 +7,7 @@ import sqlite3
 import pytest
 
 from app.channels.base import UnifiedMessage
-from app.services import auto_reply_runtime, channel_ingest, growth_loop, message_store, workforce_routing
+from app.services import channel_ingest, growth_loop, message_store, workforce_routing
 from app.services.tenant_context import tenant_scope
 
 
@@ -19,10 +19,12 @@ async def test_inbox_retry_preserves_read_state_and_newer_crm_context(monkeypatc
     applied = []
     monkeypatch.setattr(growth_loop, "apply_message_to_growth_loop", lambda msg: applied.append(msg.id))
 
-    def queue_failure(_msg):
-        raise sqlite3.OperationalError("auto queue temporarily unavailable")
+    acknowledge = message_store.mark_inbox_consumed
 
-    monkeypatch.setattr(auto_reply_runtime, "enqueue_message", queue_failure)
+    def ack_failure(*args, **kwargs):
+        raise sqlite3.OperationalError("acknowledgement temporarily unavailable")
+
+    monkeypatch.setattr(message_store, "mark_inbox_consumed", ack_failure)
     with tenant_scope(7):
         old_id = message_store.push_inbox("wechat", contact_id="customer-openid", direction="inbound",
                                          content="旧消息", msg_id="older-message")
@@ -33,7 +35,7 @@ async def test_inbox_retry_preserves_read_state_and_newer_crm_context(monkeypatc
             id="newer-message", customer_id=7, channel_type="wechat", contact_id="customer-openid", contact_name="客户",
             direction="inbound", content="新消息", created_at="2099-01-02T00:00:00+00:00", metadata={"team_id": 7},
         ))
-        monkeypatch.setattr(auto_reply_runtime, "enqueue_message", lambda _msg: False)
+        monkeypatch.setattr(message_store, "mark_inbox_consumed", acknowledge)
         restored = await channel_ingest.sync_inbox(team_id=7, channel_type="wechat")
     assert restored["success"] is True
     with sqlite3.connect(str(tmp_path / "kellai.db")) as conn:

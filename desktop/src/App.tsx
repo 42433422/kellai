@@ -13,14 +13,7 @@ import { useFinanceStore } from "./stores/financeStore";
 import { useOpenPlatformStore } from "./stores/openPlatformStore";
 import { Loader2 } from "lucide-react";
 import { sendWorkforceHeartbeat } from "./api/workforce";
-import {
-  claimAutoReplyJobs,
-  flushNativeCompletions,
-  reportAutoReplyResult,
-  sendMessage,
-  syncInboxMessages,
-  type AutoReplyJob,
-} from "./api/messages";
+import { flushNativeCompletions, syncInboxMessages } from "./api/messages";
 import { currentAccountKey } from "./api/client";
 import { ROUTER_BASENAME } from "./utils/routing";
 
@@ -168,7 +161,7 @@ function WorkforcePresenceBridge() {
   return null;
 }
 
-function AutoReplyBridge() {
+function ChannelSyncBridge() {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const actorId = useAuthStore((s) => s.user?.id);
   const teamId = useAuthStore((s) => s.user?.team_id);
@@ -181,53 +174,14 @@ function AutoReplyBridge() {
     let running = false;
     const isCurrent = () => !disposed && currentAccountKey() === accountKey;
 
-    const unwrapJobs = (response: any): AutoReplyJob[] => {
-      const payload = response?.data?.data ?? response?.data ?? response;
-      return Array.isArray(payload?.jobs) ? payload.jobs : [];
-    };
-
     const processQueue = async () => {
       if (!isCurrent() || running) return;
       running = true;
       try {
-        // 新消息先落库并创建幂等任务；另一个全局未读轮询可并行运行。
+        // 同步收件箱，并补交此前已执行操作的回执。
         await flushNativeCompletions(accountKey);
         if (!isCurrent()) return;
         await syncInboxMessages("douyin", 50, accountKey).catch(() => undefined);
-        if (!isCurrent()) return;
-        const jobs = unwrapJobs(await claimAutoReplyJobs(3, accountKey));
-        for (const job of jobs) {
-          if (!isCurrent()) break;
-          try {
-            const sent: any = await sendMessage(
-              job.customer_id,
-              job.channel_type,
-              job.contact_id,
-              job.reply_content,
-              job.contact_name,
-              { autoReplyInboundId: job.inbound_message_id, leaseToken: job.lease_token,
-                clientRequestId: job.delivery_key, expectedAccount: accountKey },
-            );
-            if (!isCurrent()) break;
-            await reportAutoReplyResult({
-              inbound_message_id: job.inbound_message_id,
-              lease_token: job.lease_token,
-              delivery_key: job.delivery_key,
-              success: true,
-              outbound_message_id: String(sent?.message_id || ""),
-            }, accountKey).catch(() => undefined);
-          } catch (reason) {
-            if (!isCurrent()) break;
-            const error = reason instanceof Error ? reason.message : String(reason || "自动回复发送失败");
-            await reportAutoReplyResult({
-              inbound_message_id: job.inbound_message_id,
-              lease_token: job.lease_token,
-              delivery_key: job.delivery_key,
-              success: false,
-              error,
-            }, accountKey).catch(() => undefined);
-          }
-        }
       } catch {
         // 后台任务静默重试，避免干扰正在操作的坐席界面。
       } finally {
@@ -275,7 +229,7 @@ export default function App() {
       <AuthBootstrap>
         <MessagePollingBridge />
         <WorkforcePresenceBridge />
-        <AutoReplyBridge />
+        <ChannelSyncBridge />
         <BrowserRouter basename={ROUTER_BASENAME || undefined}>
           <Routes>
             <Route path="/login" element={<Login />} />

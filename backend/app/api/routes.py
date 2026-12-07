@@ -4081,18 +4081,10 @@ async def ai_auto_reply(
 
 @router.post("/ai/auto-reply/jobs/claim")
 def ai_auto_reply_claim(body: AutoReplyClaimBody, current_user: CurrentUser):
-    """桌面端领取已去重、带租约的真实自动回复任务。"""
-    from app.services.auto_reply_runtime import claim_jobs
+    """Keep old desktop pollers idle after dispatch moved to XCAGI."""
     from app.services.messaging import require_actor
     require_actor(current_user)
-
-    jobs = claim_jobs(
-        team_id=int(current_user.get("team_id") or 0),
-        limit=body.limit,
-        channel_types=["douyin"],
-        transport="desktop",
-    )
-    return {"success": True, "data": {"jobs": jobs}}
+    return {"success": True, "data": {"jobs": [], "decision_owner": "xcagi"}}
 
 
 @router.post("/ai/auto-reply/jobs/result")

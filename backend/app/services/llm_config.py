@@ -393,7 +393,7 @@ def public_config() -> dict[str, Any]:
         "verified": connected,
         "source": effective.get("source", ""),
         "lastProbe": probe,
-        "autoReplyEnabled": bool(cfg.get("auto_reply_enabled")),
+        "autoReplyEnabled": False,
         "autoReplyStages": cfg.get("auto_reply_stages") if isinstance(cfg.get("auto_reply_stages"), list) else [],
         "confirmScenarios": cfg.get("confirm_scenarios") if isinstance(cfg.get("confirm_scenarios"), list) else [],
         "message": message,
@@ -519,7 +519,7 @@ def save_config(payload: dict[str, Any]) -> dict[str, Any]:
         next_cfg.pop("last_probe", None)
         _LAST_PROBE_BY_TEAM.pop(current_team_id(), None)
 
-    next_cfg["auto_reply_enabled"] = bool(payload.get("auto_reply_enabled", current.get("auto_reply_enabled", False)))
+    next_cfg.pop("auto_reply_enabled", None)
     if isinstance(payload.get("auto_reply_stages"), list):
         next_cfg["auto_reply_stages"] = [str(x) for x in payload.get("auto_reply_stages") if str(x).strip()]
     else:

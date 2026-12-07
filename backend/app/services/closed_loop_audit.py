@@ -368,7 +368,7 @@ def _run_llm_settings_loop(audit_id: str) -> dict[str, Any]:
             and saved.get("model") == "audit-compatible-model"
             and saved.get("base_url") == "http://127.0.0.1:9/v1"
             and bool(saved.get("ready"))
-            and saved.get("autoReplyEnabled") is True
+            and saved.get("autoReplyEnabled") is False
             and saved.get("autoReplyStages") == ["connected", "intake", "quoted"]
             and saved.get("confirmScenarios") == ["价格优惠", "合同条款"]
             and effective.get("provider") == "custom"

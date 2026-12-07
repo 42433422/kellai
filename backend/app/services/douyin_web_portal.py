@@ -598,9 +598,9 @@ def _ingest_message(
 
 
 def _consume_portal_inbox_message(team_id: int, message_id: str) -> bool:
-    """Use the durable original payload through save -> enqueue -> acknowledge.
+    """Use the durable original payload through save -> acknowledge.
 
-    save_message and enqueue_message are idempotent. Any failure leaves the
+    Saving is idempotent. Any failure leaves the
     inbox pending for either the common channel consumer or portal replay.
     """
     with sqlite3.connect(str(_crm_db_path()), timeout=10.0) as conn:
@@ -622,11 +622,7 @@ def _consume_portal_inbox_message(team_id: int, message_id: str) -> bool:
             direction=str(row["direction"]), content=str(row["content"]), content_type=str(row["content_type"]),
             metadata=metadata, created_at=created_at,
         ))
-        if saved.direction == "inbound":
-            from app.services.auto_reply_runtime import enqueue_message
-
-            enqueue_message(saved)
-        else:
+        if saved.direction == "outbound":
             # Keep the old provisional row until the provider copy is durable.
             _remove_matching_desktop_provisional(
                 team_id=team_id, contact_id=saved.contact_id, content=saved.content, created_at=created_at,

@@ -96,11 +96,6 @@ def webhook_app():
     return app
 
 
-def enable_replies(monkeypatch):
-    from app.services import auto_reply_runtime
-    monkeypatch.setattr(auto_reply_runtime, "_enabled_config", lambda: {"autoReplyEnabled": True})
-
-
 def sql_rows(query):
     from app.services.crm_store import _crm_db_path
     with sqlite3.connect(_crm_db_path()) as conn:
@@ -302,9 +297,8 @@ async def test_chatwoot_blocks_unbound_conversations_and_explicit_rejections(fai
 
 
 @pytest.mark.asyncio
-async def test_signed_webhook_replay_creates_one_inbox_message_customer_and_job(monkeypatch):
+async def test_signed_webhook_replay_creates_one_message_without_local_dispatch(monkeypatch):
     from app.services.message_store import list_inbox
-    enable_replies(monkeypatch)
     with tenant_scope(TEAM):
         configured()
     raw, headers = signed(message_payload())
@@ -316,8 +310,8 @@ async def test_signed_webhook_replay_creates_one_inbox_message_customer_and_job(
     assert len(rows) == 1 and rows[0]["consumed"] == 1
     assert rows[0]["contact_id"] == TARGET
     assert len(sql_rows("SELECT * FROM kellai_messages")) == 1
-    jobs = sql_rows("SELECT * FROM kellai_auto_reply_jobs")
-    assert len(jobs) == 1 and jobs[0]["team_id"] == TEAM
+    from app.services.auto_reply_runtime import runtime_status
+    assert runtime_status(team_id=TEAM)["counts"] == {}
     assert list_inbox("chatwoot", include_consumed=True, team_id=TEAM + 1) == []
 
 
@@ -325,7 +319,6 @@ async def test_signed_webhook_replay_creates_one_inbox_message_customer_and_job(
 async def test_historical_webhook_is_persisted_without_automatic_reply(monkeypatch):
     from app.services import auto_reply_runtime
     from app.services.message_store import list_inbox
-    enable_replies(monkeypatch)
     with tenant_scope(TEAM):
         configured()
     original_timestamp = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
@@ -375,27 +368,27 @@ async def test_webhook_notes_and_outgoing_echoes_do_not_create_reply_jobs(change
 
 
 @pytest.mark.asyncio
-async def test_enqueue_failure_keeps_inbound_durable_for_retry(monkeypatch):
+async def test_save_failure_keeps_inbound_durable_for_retry(monkeypatch):
     from app.services import auto_reply_runtime
     from app.services.message_store import list_inbox
-    enable_replies(monkeypatch)
     with tenant_scope(TEAM):
         configured()
-    original = auto_reply_runtime.enqueue_message
+    from app.services import message_store
+    original = message_store.save_message
     def fail_enqueue(message):
         raise RuntimeError("simulated queue failure")
-    monkeypatch.setattr(auto_reply_runtime, "enqueue_message", fail_enqueue)
+    monkeypatch.setattr(message_store, "save_message", fail_enqueue)
     raw, headers = signed(message_payload())
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=webhook_app()), base_url="http://test") as client:
         first = await client.post(f"/api/kellai/webhook/chatwoot/{TEAM}", content=raw, headers=headers)
         assert first.status_code == 200
         assert list_inbox("chatwoot", team_id=TEAM)[0]["consumed"] == 0
-        monkeypatch.setattr(auto_reply_runtime, "enqueue_message", original)
+        monkeypatch.setattr(message_store, "save_message", original)
         second = await client.post(f"/api/kellai/webhook/chatwoot/{TEAM}", content=raw, headers=headers)
         assert second.status_code == 200
     assert list_inbox("chatwoot", team_id=TEAM) == []
     assert len(sql_rows("SELECT * FROM kellai_messages")) == 1
-    assert len(sql_rows("SELECT * FROM kellai_auto_reply_jobs")) == 1
+    assert auto_reply_runtime.runtime_status(team_id=TEAM)["counts"] == {}
 
 
 @pytest.mark.asyncio
