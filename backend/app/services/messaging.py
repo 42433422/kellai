@@ -130,7 +130,8 @@ def prepare_desktop(body: Any, request: Request) -> dict:
     return {"success": True, "data": receipt}
 
 
-async def send(body: Any, *, user: dict, request: Request | None = None, native_allowed: bool = True) -> dict:
+async def send(body: Any, *, user: dict, request: Request | None = None, native_allowed: bool = True,
+               host_context: dict[str, str] | None = None) -> dict:
     user = require_actor(user, read=body.desktop_result is not None)
     team_id = int(user["team_id"])
     with tenant_scope(team_id):
@@ -158,6 +159,8 @@ async def send(body: Any, *, user: dict, request: Request | None = None, native_
                 from app.channels.capabilities import resolve_send_capability
                 adapter, capabilities = _channel(body.channel_type)
                 message = _message(body, user)
+                if host_context:
+                    message.metadata.update(host_context)
                 capabilities = resolve_send_capability(
                     body.channel_type, contact_id=body.contact_id, customer_id=body.customer_id,
                     contact_name=message.contact_name, team_id=team_id,
@@ -195,6 +198,50 @@ def receipt(request_id: str, *, user: dict) -> dict:
     if result is None:
         raise HTTPException(status_code=404, detail="发送请求不存在")
     return {"success": True, "data": result}
+
+
+async def read_provider_message(request_id: str, *, user: dict, binding_id: str) -> dict:
+    """Read the upstream message using the original, tenant-scoped outbound intent."""
+    import httpx
+    from app.channels import ChannelRegistry
+    from app.channels.http_client import ChannelHTTPError
+
+    user = require_actor(user, read=True)
+    try:
+        intent = outbound_delivery.provider_read_target(request_id, team_id=int(user["team_id"]))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if intent is None:
+        raise HTTPException(status_code=404, detail="发送请求不存在")
+    payload, message_id = intent
+    original_binding = payload["metadata"].get("host_binding_id")
+    if original_binding and original_binding != binding_id:
+        raise HTTPException(status_code=403, detail="发送请求属于其他宿主授权")
+    if payload["channel_type"] != "chatwoot" or not message_id.isascii() or not message_id.isdecimal():
+        raise HTTPException(status_code=409, detail="此发送请求尚无可向渠道查询的原始消息")
+    registry = ChannelRegistry()
+    adapter = registry.get("chatwoot")
+    try:
+        settings = adapter.settings()
+        if not settings.enabled:
+            raise ValueError("渠道未启用")
+        conversation_id = settings.conversation_id(payload["contact_id"])
+        row = await adapter.message_receipt(conversation_id, int(message_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail="原账号或会话无法核对") from exc
+    except (httpx.HTTPError, ChannelHTTPError) as exc:
+        raise HTTPException(status_code=502, detail="无法读取渠道原消息") from exc
+    if registry.get("chatwoot") is not adapter:
+        raise HTTPException(status_code=409, detail="读取期间渠道账号配置已变化")
+    attrs = (row or {}).get("content_attributes")
+    if (not row or not isinstance(attrs, dict) or attrs.get("kellai_request_id") != request_id
+            or row.get("content") != payload["content"] or row.get("private") is not False):
+        raise HTTPException(status_code=409, detail="上游消息与原请求、收件人或正文不一致")
+    return {"source": "chatwoot_api", "channel_type": "chatwoot", "request_id": attrs["kellai_request_id"],
+            "provider_message_id": str(row["id"]), "provider_state": row["status"],
+            "contact_id": settings.target(row["conversation_id"]), "content": row["content"],
+            "direction": "outbound", "gateway_id": settings.gateway_id, "account_id": settings.account_id,
+            "inbox_id": row["inbox_id"], "conversation_id": row["conversation_id"]}
 
 
 async def send_douyin_bridge(body: Any) -> dict:

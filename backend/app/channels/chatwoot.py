@@ -141,8 +141,8 @@ class ChatwootAdapter(ChannelAdapter):
         except Exception as exc:
             return send_error(exc)
 
-    async def message_status(self, conversation_id: int, message_id: int) -> str:
-        """The pinned webhook omits status; read the exact message from the API."""
+    async def message_receipt(self, conversation_id: int, message_id: int) -> dict[str, Any] | None:
+        """Read the exact outgoing message from the authenticated account and inbox."""
         settings = self.settings()
         await self._conversation(settings, conversation_id)
         client = await self._get_client()
@@ -152,16 +152,24 @@ class ChatwootAdapter(ChannelAdapter):
         ))
         rows = body.get("payload")
         if not isinstance(rows, list):
-            return "unknown"
+            return None
         for row in rows:
             if not isinstance(row, dict):
                 continue
-            if (row.get("id") == message_id and row.get("inbox_id") == settings.inbox_id
+            if (type(row.get("id")) is int and row["id"] == message_id
+                    and type(row.get("inbox_id")) is int and row["inbox_id"] == settings.inbox_id
+                    and type(row.get("conversation_id")) is int
                     and row.get("conversation_id") == conversation_id
-                    and row.get("message_type") in (1, "outgoing") and not row.get("private", False)):
+                    and not isinstance(row.get("message_type"), bool)
+                    and row.get("message_type") in (1, "outgoing") and row.get("private") is False):
                 status = row.get("status")
-                return status if status in {"sent", "delivered", "read", "failed"} else "unknown"
-        return "unknown"
+                if status in ("sent", "delivered", "read", "failed"):
+                    return row
+        return None
+
+    async def message_status(self, conversation_id: int, message_id: int) -> str:
+        row = await self.message_receipt(conversation_id, message_id)
+        return row["status"] if row else "unknown"
 
     async def receive_messages(self, since: str = "", limit: int = 50) -> list[UnifiedMessage]:
         from app.services.message_store import list_inbox

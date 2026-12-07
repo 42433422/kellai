@@ -371,3 +371,86 @@ def test_api_worker_completes_existing_inbox_model_and_ledger_once(product, monk
         rows = message_store.get_messages(product.customers[0])
         assert {row.direction for row in rows} == {"inbound", "outbound"}
         assert auto_reply_runtime.runtime_status(team_id=team_id)["counts"].get("sent") == 1
+
+
+def test_host_approval_is_bound_before_dispatch_and_survives_readback(product):
+    headers = _binding(product, ["messages.send", "customer_conversations.read"])
+    base = "/api/kellai/integrations/xcmax"
+    body = dict(product.body, task_id="task-42", approval_id="approval-17")
+    assert product.client.post(f"{base}/messages/send", json={**product.body, "task_id": "t"},
+                               headers=headers).status_code == 422
+    for attempt in (1, 2):
+        response = product.client.post(f"{base}/messages/send", json=body, headers=headers)
+        assert response.status_code == 200, response.text
+        receipt = response.json()["data"]
+        assert (receipt["task_id"], receipt["approval_id"]) == ("task-42", "approval-17")
+        assert receipt["replayed"] == (attempt == 2)
+    for field in ("task_id", "approval_id"):
+        assert product.client.post(f"{base}/messages/send", json={**body, field: "other"},
+                                   headers=headers).status_code == 409
+    assert len(product.calls) == 1
+    path = f"{base}/messages/requests/request-one"
+    assert product.client.get(path, headers=headers).json()["data"]["approval_id"] == "approval-17"
+    rows = product.client.get(f"{base}/customers/{body['customer_id']}/conversations",
+                              params={"message_id": receipt["message_id"]}, headers=headers).json()
+    meta = rows["data"]["messages"][0]["metadata"]
+    assert (meta["host_task_id"], meta["host_approval_id"]) == ("task-42", "approval-17")
+    # There is no upstream Telegram readback. A local receipt cannot satisfy it.
+    assert product.client.get(path + "/provider-message", headers=headers).status_code == 409
+    assert product.client.get(path + "/provider-message", headers=_binding(product, ["messages.send"])).status_code == 403
+
+
+def test_host_queries_chatwoot_raw_message_read_only(product, monkeypatch):
+    import httpx
+    from app.channels.chatwoot import ChatwootSettings, ChatwootAdapter
+    from app.services.pipeline import _iter_pipeline_docs, save_pipeline
+
+    team = int(product.accounts[0]["user"]["team_id"])
+    config = {"base_url": "https://chat.example.test", "account_id": "7", "inbox_id": "11",
+              "api_access_token": "test-only", "webhook_secret": "test-only"}
+    with tenant_scope(team):
+        config_store.save("chatwoot", config, enabled=True)
+        target = ChatwootSettings.load().target(23)
+        customer = next(doc for doc in _iter_pipeline_docs() if doc["customer_id"] == product.body["customer_id"])
+        customer["channel_contacts"]["chatwoot"] = target
+        save_pipeline(customer)
+    headers = _binding(product, ["messages.send", "customer_conversations.read"])
+    body = dict(product.body, channel_type="chatwoot", contact_id=target, content=" hello ",
+                task_id="task-42", approval_id="approval-17")
+    row = {"id": 91, "inbox_id": 11, "conversation_id": 23, "message_type": "outgoing", "private": False,
+           "content": body["content"], "content_attributes": {"kellai_request_id": body["client_request_id"]},
+           "status": "delivered"}
+    altered = {}
+    calls = []
+
+    def handle(request):
+        calls.append(request.method)
+        if request.url.path.endswith("/messages"):
+            if request.method == "POST":
+                return httpx.Response(200, json=row)
+            return httpx.Response(200, json={"payload": [{**row, **altered}]})
+        return httpx.Response(200, json={"id": 23, "inbox_id": 11})
+
+    transport = httpx.AsyncClient(base_url=config["base_url"], transport=httpx.MockTransport(handle))
+
+    async def get_client(self):
+        return transport
+
+    monkeypatch.setattr(ChatwootAdapter, "_get_client", get_client)
+    base = "/api/kellai/integrations/xcmax/messages"
+    resp = product.client.post(base + "/send", json=body, headers=headers)
+    assert resp.status_code == 200 and resp.json()["data"]["provider_state"] == "accepted", resp.text
+    path = base + "/requests/request-one/provider-message"
+    resp = product.client.get(path, headers=headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"] == {"source": "chatwoot_api", "channel_type": "chatwoot",
+        "provider_state": "delivered", "direction": "outbound", "gateway_id": target.split(":")[1],
+        "account_id": 7, "inbox_id": 11, "conversation_id": 23, "request_id": "request-one",
+        "provider_message_id": "91", "content": " hello ", "contact_id": target}
+    for change in ({"content": "hello"}, {"content_attributes": {}}, {"private": True}, {"inbox_id": 12},
+                   {"conversation_id": 25}, {"status": "pending"}, {"id": 92}, {"message_type": "incoming"}):
+        altered.clear()
+        altered.update(change)
+        assert product.client.get(path, headers=headers).status_code == 409
+    assert calls.count("POST") == 1
+    asyncio.run(transport.aclose())
