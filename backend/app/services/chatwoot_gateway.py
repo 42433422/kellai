@@ -120,6 +120,7 @@ def store_event(payload: dict, *, settings: ChatwootSettings, team_id: int, deli
 
 
 async def reconcile_pending_receipts(adapter: ChatwootAdapter, *, team_id: int) -> None:
+    from app.channels import ChannelRegistry
     from app.services.outbound_delivery import reconcile_receipt
     settings = adapter.settings()
     for row in list_inbox(RECEIPT_CHANNEL, limit=50, team_id=team_id):
@@ -129,9 +130,16 @@ async def reconcile_pending_receipts(adapter: ChatwootAdapter, *, team_id: int) 
             continue
         try:
             message_id = int(metadata["provider_message_id"])
-            state = await adapter.message_status(int(metadata["conversation_id"]), message_id)
-            if state != "unknown" and reconcile_receipt(
-                team_id=team_id, channel_type="chatwoot", provider_message_id=str(message_id), state=state,
+            receipt = await adapter.message_receipt(int(metadata["conversation_id"]), message_id)
+            attributes = (receipt or {}).get("content_attributes")
+            request_id = metadata.get("kellai_request_id")
+            if (not settings.enabled or ChannelRegistry().get("chatwoot") is not adapter
+                    or not isinstance(attributes, dict) or not isinstance(request_id, str) or not request_id
+                    or attributes.get("kellai_request_id") != request_id):
+                continue
+            if reconcile_receipt(
+                team_id=team_id, channel_type="chatwoot", provider_message_id=str(message_id), state=receipt["status"],
+                request_id=request_id, verified_content=receipt.get("content"),
                 provider_context={key: metadata[key] for key in ("gateway_id", "account_id", "inbox_id", "conversation_id")},
             ):
                 mark_inbox_consumed([row["id"]], team_id=team_id)

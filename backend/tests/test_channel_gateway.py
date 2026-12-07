@@ -72,7 +72,8 @@ def api_handler(request):
         return httpx.Response(200, json={"id": 91, "inbox_id": 11, "conversation_id": 23, "status": "sent"})
     if request.url.path.endswith("/messages"):
         return httpx.Response(200, json={"payload": [{"id": 91, "inbox_id": 11, "conversation_id": 23,
-                                                    "message_type": 1, "private": False, "status": "delivered"}]})
+                                                    "message_type": 1, "private": False, "status": "delivered",
+            "content": "hello", "content_attributes": {"kellai_request_id": "receipt-test"}}]})
     if request.url.path.endswith("/inboxes/11"):
         return httpx.Response(200, json={"id": 11, "name": "Telegram inbox", "channel_type": "Channel::Telegram"})
     return httpx.Response(200, json={"id": 23, "inbox_id": 11, "can_reply": True})
@@ -656,3 +657,79 @@ async def test_douyin_adapter_forwards_same_key_and_internal_bridge_cannot_loop(
         monkeypatch.setattr(adapter, "_resolve_desktop_target", lambda **kwargs: {"source": "manual", "contact_name": "test"})
         result = await adapter.send_message("member", "hello", team_id=TEAM, _bridge_local_execution=True)
         assert result["definitely_not_sent"] is True and result["error"] == "requires_desktop_execution"
+
+
+@pytest.mark.asyncio
+async def test_lost_post_recovered_by_signed_event_and_exact_remote_message():
+    from app.channels.base import UnifiedMessage
+    from app.services.message_store import list_inbox
+    from app.services.chatwoot_gateway import RECEIPT_CHANNEL
+    from app.services.outbound_delivery import dispatch, get_delivery
+
+    calls = []
+    origin = {"id": 91, "inbox_id": 11, "conversation_id": 23, "message_type": 1,
+              "private": False, "status": "read", "content": " hello ",
+              "content_attributes": {"kellai_request_id": "lost-chatwoot-post"}}
+    changes = {}
+
+    def provider(request):
+        calls.append(request.method)
+        if request.method == "POST":
+            raise httpx.ReadTimeout("isolated response loss", request=request)
+        if request.url.path.endswith("/messages"):
+            return httpx.Response(200, json={"payload": [{**origin, **changes}]})
+        return api_handler(request)
+
+    with tenant_scope(TEAM):
+        adapter = configured()
+        await mock_adapter(adapter, provider)
+        msg = UnifiedMessage(id="", customer_id=1, channel_type="chatwoot", contact_id=TARGET,
+                             direction="outbound", content=" hello ", contact_name="test",
+                             metadata={"team_id": TEAM}, created_at=datetime.now(timezone.utc).isoformat())
+        async def send():
+            return await dispatch(msg, team_id=TEAM, idempotency_key="lost-chatwoot-post",
+                                  sender=lambda: adapter.send_message(TARGET, msg.content,
+                                                                      idempotency_key="lost-chatwoot-post"))
+        first = await send()
+        assert first["status"] == "unknown" and not first["provider_message_id"]
+    raw, headers = signed(message_payload(event="message_updated", id=91, message_type="outgoing",
+                         content_attributes={"kellai_request_id": "lost-chatwoot-post"}))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=webhook_app()), base_url="http://test") as client:
+        for incorrect in ({"content": "hello"}, {"content_attributes": {"kellai_request_id": "another-request"}},
+                          {"conversation_id": 24}, {"inbox_id": 12}):
+            changes.clear()
+            changes.update(incorrect)
+            event = await client.post(f"/api/kellai/webhook/chatwoot/{TEAM}", content=raw, headers=headers)
+            assert event.status_code == 200
+            assert get_delivery("lost-chatwoot-post", team_id=TEAM)["status"] == "unknown"
+            assert list_inbox(RECEIPT_CHANNEL, team_id=TEAM)
+        changes.clear()
+        event = await client.post(f"/api/kellai/webhook/chatwoot/{TEAM}", content=raw, headers=headers)
+        assert event.status_code == 200
+    assert not list_inbox(RECEIPT_CHANNEL, team_id=TEAM)
+    with tenant_scope(TEAM):
+        recovered = await send()
+    assert recovered["replayed"] and recovered["persisted"]
+    assert recovered["provider_message_id"] == "91" and recovered["provider_state"] == "read"
+    assert calls.count("POST") == 1
+
+
+def test_authenticated_readback_wins_race_with_late_transport_result():
+    from app.channels.base import UnifiedMessage
+    from app.services.outbound_delivery import (
+        DeliveryConflict, complete_external, get_delivery, prepare_external, reconcile_receipt,
+    )
+    key = "racing-ack"
+    message = UnifiedMessage(id="", customer_id=1, channel_type="chatwoot", contact_id=TARGET,
+                             direction="outbound", content="payload", contact_name="test",
+                             metadata={"team_id": TEAM}, created_at=datetime.now(timezone.utc).isoformat())
+    lease = prepare_external(message, team_id=TEAM, idempotency_key=key)
+    context = {"gateway_id": GATEWAY_ID, "account_id": 7, "inbox_id": 11, "conversation_id": 23}
+    assert reconcile_receipt(team_id=TEAM, channel_type="chatwoot", provider_message_id="91", state="delivered",
+                             provider_context=context, request_id=key, verified_content=message.content)
+    attempt = {"team_id": TEAM, "idempotency_key": key, "delivery_token": lease["delivery_token"]}
+    result = complete_external(**attempt, result={"success": False, "delivery_state": "unknown"})
+    assert result["provider_state"] == "delivered" and result["persisted"] and result["replayed"]
+    with pytest.raises(DeliveryConflict):
+        complete_external(**attempt, result={"success": True, "message_id": "92", "delivery_state": "accepted"})
+    assert get_delivery(key, team_id=TEAM)["provider_message_id"] == "91"

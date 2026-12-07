@@ -341,7 +341,18 @@ def complete_external(
             raise DeliveryLeaseError("发送回执不属于当前任务")
         if row["status"] in {"accepted", "failed", "cancelled"}:
             if row["result_json"] != encoded_result:
-                raise DeliveryConflict("发送终态已有不同回执")
+                canonical = json.loads(row["result_json"])
+                incoming_id = str(result.get("message_id") or "")
+                # A verified provider readback can win the race against the
+                # original POST response or timeout. The same attempt may
+                # acknowledge that result, but cannot replace its identity.
+                if (row["channel_type"] != "chatwoot" or canonical.get("reconciled") is not True
+                        or (incoming_id and incoming_id != row["provider_message_id"])
+                        or (success and not incoming_id)
+                        or any(key in result and result[key] != canonical.get(key)
+                               for key in ("gateway_id", "account_id", "inbox_id", "conversation_id"))):
+                    raise DeliveryConflict("发送终态已有不同回执")
+                status = row["status"]
             replayed = True
         else:
             if row["status"] not in {"sending", "unknown"}:
@@ -391,6 +402,7 @@ async def dispatch(
 def reconcile_receipt(
     *, team_id: int, channel_type: str, provider_message_id: str, state: str,
     provider_context: dict[str, Any] | None = None,
+    request_id: str = "", verified_content: str | None = None,
 ) -> bool:
     """Apply a verified provider webhook to its existing tenant/channel receipt."""
 
@@ -400,14 +412,20 @@ def reconcile_receipt(
         return False
     if channel_type == "chatwoot" and not {"gateway_id", "account_id", "inbox_id", "conversation_id"}.issubset(provider_context or {}):
         return False
+    recovering = channel_type == "chatwoot" and bool(request_id)
+    if request_id and not recovering:
+        return False
+    if recovering and not isinstance(verified_content, str):
+        return False
+    key = _request_key(request_id) if recovering else ""
     with _connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute(
             "SELECT * FROM kellai_outbound_deliveries WHERE team_id=? AND channel_type=? "
-            "AND provider_message_id=?",
-            (team_id, channel_type, str(provider_message_id)),
+            + ("AND request_id=?" if recovering else "AND provider_message_id=?"),
+            (team_id, channel_type, key if recovering else str(provider_message_id)),
         ).fetchall()
-        if provider_context:
+        if provider_context and not recovering:
             matched = []
             for candidate in rows:
                 result = json.loads(candidate["result_json"])
@@ -418,20 +436,47 @@ def reconcile_receipt(
         if len(rows) != 1:
             return False
         row = rows[0]
+        original = json.loads(row["result_json"])
+        if recovering:
+            payload = json.loads(row["payload_json"])
+            context = provider_context or {}
+            target = (f"chatwoot:{context['gateway_id']}:{context['account_id']}:"
+                      f"{context['inbox_id']}:{context['conversation_id']}")
+            if (payload.get("contact_id") != target or payload.get("content") != verified_content
+                    or payload.get("direction") != "outbound" or payload.get("content_type") != "text"
+                    or (row["provider_message_id"] and row["provider_message_id"] != str(provider_message_id))
+                    or any(name in original and original[name] != value for name, value in context.items())):
+                return False
+            if conn.execute(
+                "SELECT 1 FROM kellai_outbound_deliveries WHERE team_id=? "
+                "AND channel_type=? AND provider_message_id=? AND request_id<>? "
+                "AND (json_extract(result_json, '$.gateway_id') IS NULL "
+                "OR json_extract(result_json, '$.gateway_id')=?)",
+                (team_id, channel_type, str(provider_message_id), key, context["gateway_id"]),
+            ).fetchone():
+                return False
         previous = str(row["provider_state"])
-        if previous == state:
+        if previous == state and row["provider_message_id"]:
             return True
-        if row["status"] not in {"accepted", "unknown"}:
+        if row["status"] not in ({"accepted", "unknown", "sending"} if recovering else {"accepted", "unknown"}):
             return False
         if state == "failed":
             if ranks.get(previous, -1) >= ranks["delivered"]:
                 return False
         elif ranks[state] < ranks.get(previous, -1):
             return False
+        recovered_result = original
+        if recovering and not row["provider_message_id"]:
+            recovered_result = {"success": state != "failed", "message_id": str(provider_message_id),
+                                "delivery_state": state, "provider": "chatwoot", "reconciled": True,
+                                "retryable": False, **(provider_context or {})}
+            if state == "failed":
+                recovered_result["error"] = "provider_delivery_failed"
         conn.execute(
-            "UPDATE kellai_outbound_deliveries SET provider_state=?, status=?, updated_at=? "
+            "UPDATE kellai_outbound_deliveries SET provider_state=?, status=?, provider_message_id=?, result_json=?, updated_at=? "
             "WHERE team_id=? AND request_id=?",
-            (state, "failed" if state == "failed" else "accepted", _now(), team_id, row["request_id"]),
+            (state, "failed" if state == "failed" else "accepted", str(provider_message_id),
+             _json(recovered_result), _now(), team_id, row["request_id"]),
         )
         # Keep the existing message API in sync when its local projection exists.
         if row["projected"]:
@@ -446,4 +491,6 @@ def reconcile_receipt(
                     "UPDATE kellai_messages SET metadata_json=? WHERE team_id=? AND id=?",
                     (_json(metadata), team_id, row["message_id"]),
                 )
+    if state != "failed" and not row["projected"]:
+        _project_message(str(row["request_id"]), team_id=team_id, replayed=True)
     return True
