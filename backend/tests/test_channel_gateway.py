@@ -740,3 +740,11 @@ async def test_signed_webhook_keeps_original_reply_id_for_scoped_message_reads()
     assert saved["metadata"]["reply_to_provider_message_id"] == "91"
     assert saved["metadata"]["provider_contact_id"] == 53
     assert saved["contact_id"] == TARGET
+
+@pytest.mark.asyncio
+async def test_legacy_manual_routing_cannot_fall_through_to_official_send(monkeypatch):
+    from app.channels.douyin import DouyinAdapter
+    monkeypatch.setenv("KELLAI_DOUYIN_DESKTOP_AUTOMATION", "true")
+    with tenant_scope(TEAM):
+        result = await DouyinAdapter().send_message("unverified-target", "不能按昵称发送", team_id=TEAM)
+    assert result["error"] == "requires_desktop_execution" and result["definitely_not_sent"]

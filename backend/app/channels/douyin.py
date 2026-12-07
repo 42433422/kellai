@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from datetime import datetime, timezone
 from typing import Any
 
@@ -259,6 +260,9 @@ class DouyinAdapter(ChannelAdapter):
             except Exception:
                 logger.debug("从抖音网页联系人表解析昵称失败", exc_info=True)
 
+        # Keep legacy manual routing fail-closed after removing the local sender.
+        if not source and os.getenv("KELLAI_DOUYIN_DESKTOP_AUTOMATION", "").strip().lower() in {"1", "true", "yes", "on"}:
+            source = "manual"
         if not source:
             return None
         return {"contact_name": resolved_name, "source": source}
