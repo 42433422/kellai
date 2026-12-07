@@ -1153,7 +1153,7 @@ class TestDouyinAdapter:
         douyin = next(row for row in result["data"] if row["type"] == "douyin")
         assert douyin["connected"] is True
         assert douyin["message"] == "抖音企业号已授权：测试企业号"
-        assert config_store.get("douyin")["connected"] is True
+        assert config_store.get("douyin")["connected"] is False
 
     async def test_signed_webhook_queues_real_private_message(self, tmp_db, monkeypatch):
         import hashlib

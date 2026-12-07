@@ -715,7 +715,6 @@ async def list_channels(request: Request = None):
     """列出所有已注册渠道及状态（含已保存的配置）。"""
     from app.channels import ChannelRegistry
     from app.channels.config_store import get_all
-    from app.channels.config_store import save as save_config
     from app.channels.config_store import redact_config
 
     if request is not None:
@@ -735,7 +734,8 @@ async def list_channels(request: Request = None):
         enabled = bool(cfg.get("enabled", has_config))
         connected = enabled and bool(cfg.get("connected"))
         connection_message = ""
-        if ch["channel_type"] == "douyin" and team_id > 0:
+        disabled = cfg.get("enabled") is False
+        if ch["channel_type"] == "douyin" and team_id > 0 and not disabled:
             try:
                 from app.services.douyin_channel import (
                     remote_bridge_enabled,
@@ -771,14 +771,6 @@ async def list_channels(request: Request = None):
                         )
                         has_config = True
                         enabled = True
-                    if connected != bool(cfg.get("connected")):
-                        cfg = save_config(
-                            "douyin",
-                            {},
-                            enabled=enabled or connected,
-                            connected=connected,
-                        )
-                        enabled = bool(cfg.get("enabled"))
             except Exception as exc:
                 logger.warning("刷新抖音远端授权状态失败: %s", exc)
             try:
@@ -806,13 +798,6 @@ async def list_channels(request: Request = None):
                         if account_name
                         else "抖音网站数据已连接"
                     )
-                    if not bool(cfg.get("connected")) or not bool(cfg.get("enabled")):
-                        cfg = save_config(
-                            "douyin",
-                            {"web_portal_connected": "true"},
-                            enabled=True,
-                            connected=True,
-                        )
                 elif "web_portal_connected" in merged_config:
                     merged_config["web_portal_connected"] = "false"
             except Exception as exc:
@@ -827,7 +812,7 @@ async def list_channels(request: Request = None):
             "enabled": enabled,
             "connected": connected,
             "message": (
-                connection_message
+                "渠道已停用" if disabled else connection_message
                 or ("已连接" if connected else ("已保存配置，点击测试连接验证" if has_config else "未配置"))
             ),
             "config": redact_config(merged_config),
