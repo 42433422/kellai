@@ -9,20 +9,6 @@ export interface UnreadSummary {
   team_id?: number | null;
 }
 
-export interface AutoReplyJob {
-  inbound_message_id: string;
-  lease_token: string;
-  delivery_key: string;
-  customer_id: number;
-  channel_type: string;
-  contact_id: string;
-  contact_name: string;
-  inbound_content: string;
-  reply_content: string;
-  policy_reason?: string;
-  attempt?: number;
-}
-
 export interface AutoReplyRuntimeStatus {
   enabled: boolean;
   stages: string[];
@@ -158,7 +144,7 @@ export const sendMessage = async (
   contactId: string,
   content: string,
   contactName = '',
-  options?: { autoReplyInboundId?: string; leaseToken?: string; clientRequestId?: string; expectedAccount?: string },
+  options?: { clientRequestId?: string; expectedAccount?: string },
 ): Promise<DeliveryReceipt> => {
   const accountKey = options?.expectedAccount || currentAccountKey();
   if (!accountKey) throw new MessageSendError('请先登录');
@@ -186,11 +172,8 @@ export const sendMessage = async (
   const body: Record<string, unknown> = {
     customer_id: customerId, channel_type: channelType, contact_id: contactId, content,
     client_request_id: requestId,
-    ...(options?.autoReplyInboundId ? { auto_reply_inbound_id: options.autoReplyInboundId,
-      auto_reply_lease_token: options.leaseToken || '' } : {}),
   };
-  const config = { timeout: 45_000, expectedAccount: accountKey, skipErrorToast: true,
-    skipLoading: Boolean(options?.autoReplyInboundId) };
+  const config = { timeout: 45_000, expectedAccount: accountKey, skipErrorToast: true };
   const nativeKey = `${accountKey}:${requestId}`;
   const finish = (receipt: DeliveryReceipt): DeliveryReceipt => {
     if (receipt.status === 'accepted' && receipt.persisted) {
@@ -238,21 +221,6 @@ export const sendMessage = async (
       { request_id: requestId, message_id: '', status: 'unknown', persisted: false });
   }
 };
-
-/** 领取需要由已签名桌面端真实发送的自动回复任务 */
-export const claimAutoReplyJobs = (limit = 3, accountKey = currentAccountKey()) =>
-  api.post('/api/kellai/ai/auto-reply/jobs/claim', { limit }, { expectedAccount: accountKey });
-
-/** 回报自动回复发送结果（成功发送也会由统一发送接口幂等落账） */
-export const reportAutoReplyResult = (payload: {
-  inbound_message_id: string;
-  lease_token: string;
-  delivery_key: string;
-  success: boolean;
-  error?: string;
-  outbound_message_id?: string;
-}, accountKey = currentAccountKey()) => api.post('/api/kellai/ai/auto-reply/jobs/result', payload,
-  { expectedAccount: accountKey, skipErrorToast: true, skipLoading: true });
 
 /** 自动回复真实运行状态 */
 export const getAutoReplyRuntimeStatus = () =>

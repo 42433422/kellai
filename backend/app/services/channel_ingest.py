@@ -12,14 +12,13 @@ logger = logging.getLogger(__name__)
 
 async def sync_inbox(*, team_id: int = 0, channel_type: str = "", limit: int = 50) -> dict:
     from app.channels import ChannelRegistry
-    from app.services.auto_reply_runtime import enqueue_message
     from app.services.message_store import mark_inbox_consumed, save_message
 
     team_id = resolve_team_id(team_id)
     registry = ChannelRegistry()
     types = [channel_type] if channel_type else [c["channel_type"] for c in registry.list_channels()]
     saved_messages: list[dict[str, Any]] = []
-    consumed = queued = 0
+    consumed = 0
     relay_channels: list[str] = []
     errors: list[dict[str, str]] = []
     # Signed callbacks and the worker always pass an explicit positive tenant.
@@ -60,9 +59,6 @@ async def sync_inbox(*, team_id: int = 0, channel_type: str = "", limit: int = 5
                     metadata["team_id"] = team_id
                     message = message.model_copy(update={"metadata": metadata})
                     saved = save_message(message)
-                    # An enqueue failure must leave the inbox replayable.
-                    if team_id > 0:
-                        queued += int(enqueue_message(saved))
                     saved_messages.append(saved.model_dump())
                     local_ids.append(message.id)
                 except Exception:
@@ -79,6 +75,6 @@ async def sync_inbox(*, team_id: int = 0, channel_type: str = "", limit: int = 5
                 errors.append({"channel_type": kind, "error": "消息已落库，接入确认待重试"})
     return {"success": not errors, "data": {
         "synced": len(saved_messages), "consumed": consumed, "messages": saved_messages,
-        "auto_reply_queued": queued, "errors": errors, "partial": bool(errors and saved_messages),
+        "auto_reply_queued": 0, "errors": errors, "partial": bool(errors and saved_messages),
         "relay_channels": relay_channels,
     }}

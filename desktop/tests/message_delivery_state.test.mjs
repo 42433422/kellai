@@ -252,15 +252,12 @@ test('known native result resumes under original account without another native 
   assert.equal(localStorage.values.size, 0, 'native token/result must not be persisted to browser storage');
 });
 
-test('worker synchronization, claim and result carry their captured account', async () => {
+test('inbox synchronization carries its captured account', async () => {
   const requests = [];
   __deliveryHarness.post = async (url, body, config) => { requests.push({ url, body, config }); return {}; };
   await api.syncInboxMessages('douyin', 50, '7:1');
-  await api.claimAutoReplyJobs(3, '7:1');
-  await api.reportAutoReplyResult({ inbound_message_id: 'inbound', lease_token: 'lease',
-    delivery_key: 'auto:inbound', success: false }, '7:1');
-  assert.equal(requests.length, 3);
-  assert.deepEqual(requests.map((request) => request.config.expectedAccount), ['7:1', '7:1', '7:1']);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].config.expectedAccount, '7:1');
 });
 
 const projectedMessage = (requestId, state) => ({

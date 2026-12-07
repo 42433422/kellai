@@ -94,16 +94,6 @@ def test_customer_message_inbox_and_config_are_tenant_scoped(monkeypatch, tmp_pa
 
 def test_auto_reply_and_assignment_keys_include_tenant(monkeypatch, tmp_path):
     monkeypatch.setenv("KELLAI_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(
-        auto_reply_runtime,
-        "_enabled_config",
-        lambda: {
-            "autoReplyEnabled": True,
-            "autoReplyStages": [],
-            "confirmScenarios": [],
-        },
-    )
-
     with sqlite3.connect(str(_crm_db_path())) as conn:
         conn.execute(
             """
@@ -124,9 +114,7 @@ def test_auto_reply_and_assignment_keys_include_tenant(monkeypatch, tmp_path):
     for team_id, assignee_id in ((101, 1001), (202, 2001)):
         with tenant_scope(team_id):
             create_customer({"name": f"租户{team_id}客户"})
-            assert auto_reply_runtime.enqueue_message(
-                message_store.save_message(_message(team_id, 90001, f"租户{team_id}入站"))
-            )
+            message_store.save_message(_message(team_id, 90001, f"租户{team_id}入站"))
             assignment = workforce_routing.assign_customer(
                 customer_id=90001,
                 team_id=team_id,
@@ -137,8 +125,8 @@ def test_auto_reply_and_assignment_keys_include_tenant(monkeypatch, tmp_path):
 
     with sqlite3.connect(str(_crm_db_path())) as conn:
         assert conn.execute(
-            "SELECT COUNT(*) FROM kellai_auto_reply_jobs "
-            "WHERE inbound_message_id='shared-message-id'"
+            "SELECT COUNT(*) FROM kellai_messages "
+            "WHERE id='shared-message-id'"
         ).fetchone()[0] == 2
         assert conn.execute(
             "SELECT COUNT(*) FROM kellai_customer_assignments WHERE customer_id=90001"
@@ -150,9 +138,7 @@ def test_auto_reply_and_assignment_keys_include_tenant(monkeypatch, tmp_path):
         assert auto_reply_runtime.complete_job(
             "shared-message-id", success=True, team_id=202
         ) is False
-        assert auto_reply_runtime.runtime_status(team_id=101)["counts"] == {
-            "pending": 1
-        }
+        assert auto_reply_runtime.runtime_status(team_id=101)["counts"] == {}
 
 
 def test_http_tenant_identity_comes_from_authenticated_token(monkeypatch, tmp_path):

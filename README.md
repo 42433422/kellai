@@ -1,12 +1,12 @@
 # 客来来
 
-客来来负责外部渠道、账号连接、客户身份、消息收发和回复任务。XCMAX 通过可撤销的授权读取这些能力，并在“智能生态 / 客来来”模块中复用宿主模型、ELT、客户消息组件和已有 Agent 审批运行时。
+客来来负责渠道账号、联系人、会话、消息收发和平台回执。XCAGI 的小 C 负责自动回复的决策、派工、审批和独立验收。客来来接收经授权的渠道指令，也保留人工收发入口。
 
 ## 当前交付边界
 
 本轮审计基线为 Kellai `cbe783af897a746320f220a8fe4bbea7f66d5976`、XCMAX `48f8f40d14dfc373afd4ca43790c560f78b44481`。下面的“已实现”指代码与持久化协议已接通；候选分支、协议隔离测试、已保存配置都不代表上线或真实送达。渠道目录统一保留 `live_verified=false`，真实账号验收需另外取得平台消息 ID、回执和收件端证据。
 
-核心路径已落实为：**签名回调 → 持久收件箱 → 客户与消息 → 人工或真实模型回复 → 授权与发送账本 → 渠道受理 → 回执查询及会话回写**。未实现的电商聊天协议、任意个人微信私聊、语音外呼、图形流程执行及其他占位业务，均不能计入这个闭环。
+核心路径已落实为：**签名回调 → 持久收件箱 → 客户与消息 → 人工操作或 XCAGI 已批准的请求 → 授权与发送账本 → 渠道受理 → 回执查询及会话回写**。未实现的电商聊天协议、任意个人微信私聊、语音外呼、图形流程执行及其他占位业务，均不能计入这个闭环。
 
 ### 架构与节点职责
 
@@ -16,11 +16,9 @@ flowchart TD
   G --> V["回调验签与团队绑定"]
   V --> I["持久 inbox 与去重"]
   I --> C["客户与消息 SSOT"]
-  C --> Q["实时回复队列与租约"]
-  Q --> M["现有模型路由"]
-  M --> A["当前阶段与发送授权检查"]
+  C --> X["小 C 读取授权会话并审批"]
+  X --> A["核对授权与稳定收件人"]
   U["客来来桌面 / XCMAX 模块"] --> A
-  X["小 C 既有审批工具"] --> A
   A --> O["outbox 与稳定请求号"]
   O --> T{"目标传输"}
   T --> G
@@ -39,13 +37,13 @@ flowchart TD
 | 渠道目录 | 声明每个渠道实际能收、能发、传输类型、模板限制；能力不由前端名称推断 | `backend/app/channels/capabilities.py`、`registry.py` |
 | 渠道配置 | 每个团队保存凭据，掩码展示，明确清空撤销；缓存按团队与配置指纹隔离 | `channels/config_store.py` |
 | 回调入口 | 验证签名、时间、账号及团队，拒绝错账号/错 inbox/外发 echo | `api/wechat_callbacks.py`、`api/channel_gateway.py` |
-| 持久 inbox | 先落消息再处理；保存或入队失败不确认消费，可重放 | `services/channel_ingest.py`、`message_store.py` |
+| 持久 inbox | 先落消息再处理；保存失败不确认消费，可重放 | `services/channel_ingest.py`、`message_store.py` |
 | 客户与会话 | 绑定稳定渠道身份，保留消息和时间线；跨渠道同名或同编号不自动合并 | `services/growth_loop.py`、`pipeline.py` |
-| 回复队列 | 合并同会话最新消息，租约防并发；发送前重读阶段和新入/出站 | `services/auto_reply_runtime.py` |
+| 回复队列 | 历史派工仅用于核对原发送回执 | `services/auto_reply_runtime.py` |
 | 模型 | 复用已配置模型与上下文；模板兜底不能获得自动外发资格 | `services/ai_copilot.py`、`llm_config.py` |
-| 发送入口 | 校验用户、团队、真实客户、稳定目标和自动回复租约 | `services/messaging.py` |
+| 发送入口 | 校验用户、团队、真实客户、稳定目标和原请求身份 | `services/messaging.py` |
 | outbox | 以团队和请求号去重；保存受理结果并修复会话投影；未知结果不盲重发 | `services/outbound_delivery.py` |
-| worker | 无需打开网页也能处理 API 渠道；按具体目标区分 API 与原生桌面 | `services/channel_worker.py` |
+| worker | 同步已授权收件箱，定期核对历史未决发送 | `services/channel_worker.py` |
 | 原生执行 | 只有本机授权 prepare 能获得一次执行令牌；完成后提交受限回执 | `desktop/src/api/messages.ts`、`deliveryState.ts` |
 | XCMAX 授权桥 | 固定 loopback、只读默认、显式发送 scope、批准人撤销校验 | `services/xcmax_integration.py`、`api/xcmax_channels.py` |
 
@@ -62,7 +60,7 @@ flowchart TD
 | C07 | 微信、企微回调缺少完整团队与消息绑定 | 公众号明文签名回调、企微现有 AES/suite 授权链统一进持久 inbox。`test_wechat_callbacks.py` |
 | C08 | 入队失败仍消费消息，重复重放又重置已读/旧预览 | 公共 ingest 与抖音网页捕获先持久化、失败不 ack；已存消息重放不重复业务更新。`test_message_boundary_review.py`、`test_douyin_web_portal.py` |
 | C09 | 不同渠道相同 contact_id 合并成一个人，迟到历史推进当前客户阶段 | 仅精确渠道映射或同渠道旧身份可匹配；迟到历史不回退当前预览、待办和阶段。`test_message_boundary_review.py` |
-| C10 | 20 条历史会话可能被分批自动回复，演示消息也可入队 | 历史、模拟、演示、未解析媒体拒绝自动外发；先取全队列每会话最新，再限制数量。`test_auto_reply_runtime.py` |
+| C10 | 20 条历史会话可能被分批自动回复，演示消息也可入队 | 所有渠道入站只入消息库。桌面与后台均不再认领或生成自动回复。`test_auto_reply_runtime.py` |
 | C11 | 生成期间新消息/人工回复/阶段变化不能取消旧草稿 | 生成完成和 begin_delivery 都核验原消息、当前客户、阶段与后续消息；原消息时间 900 秒窗口，最多允许 60 秒平台时钟偏差 |
 | C12 | 多 worker 与前端重复重试会多发；超时被当失败重发 | SQLite 租约和 outbox 唯一请求号；一个请求只放行一次渠道调用；unknown 只查询。`test_delivery_runtime.py` |
 | C13 | 原生执行结果可伪造、重复领取或换号上报；恢复记录损坏后可能重新外发 | prepare/complete 绑定令牌及原请求；已知执行结果恢复仅上报回执，不再次操作设备；请求存储读取或解析失败时停止新外发。`desktop/tests/message_delivery_state.test.mjs` |
@@ -97,7 +95,7 @@ flowchart TD
 | R07 | Telegram/LINE/WhatsApp/SMS 原生入站与原生状态回调 | 双向路径本轮复用 Chatwoot；原生直连仍仅出站。未启用 Chatwoot 时不能宣称这些通道双向可用 |
 | R08 | 丢失响应且无 provider ID 的自动对账 | 保留 unknown，不自动重发；当前无通用跨平台恢复算法，需按平台官方查询能力补确定性对账 |
 | R09 | 独立 Kellai 自动继承 XCMAX 账户模型授权 | 宿主副驾驶已复用模型；独立客户端需明确的账户模型凭据。尚无自动委托/刷新 scope 桥，pairing token 不能作为模型 token |
-| R10 | 图形流程所有节点执行、流程级触发器和外发 webhook | 复用 XCMAX 已有审批、workflow/AgentOrchestrator；当前 Kellai 图形侧只保存草稿。渠道实时自动回复和小 C 审批发送已单独接通 |
+| R10 | 图形流程所有节点执行、流程级触发器和外发 webhook | 复用 XCMAX 已有审批、workflow/AgentOrchestrator；当前 Kellai 图形侧只保存草稿。小 C 的审批发送使用现有客来来工具 |
 | R11 | 销售、报价、合同与真实回款的完整业务闭环 | `api/sales.py` 仍有内存演示状态/模板和固定成交预测；需接真实订单、电子签章和支付事件，不能用消息中的“已付款”证明收款 |
 | R12 | 财务实际账务、成本、营收分析 | `api/finance.py` 仍为固定演示数字；需要真实账务 SSOT，可优先复用宿主既有 ERP 接口，再评估 ERPNext |
 | R13 | 内容真实模型创作、跨平台发布、曝光转化回流 | `api/content.py` 的文字/图片/视频脚本仍有样例；发布已明确 501。候选 Postiz 只覆盖其官方支持平台，国内平台需另核实 |
@@ -178,7 +176,7 @@ npm ci --ignore-scripts --no-audit --no-fund
 npm run dev
 ```
 
-后端默认启用 API worker，但**每个团队的自动回复仍需显式启用**。完成渠道配置和模型连通验证后才开启。首次历史导入不会触发补发；超过 15 分钟的旧消息保留在会话供人工处理。桥接服务器配置 `KELLAI_DOUYIN_BRIDGE_KEY`（或兼容的 WeCom bridge key）后，Douyin inbox 仅供客户端拉取，不能被云 CRM worker 或手动 sync 消费。
+后端的渠道 worker 同步入站消息并核对历史回执。桌面端补交已执行操作的回执。旧配置中的自动回复开关已退役；旧客户端查询任务时收到空列表。桥接服务器配置 `KELLAI_DOUYIN_BRIDGE_KEY`（或兼容的 WeCom bridge key）后，Douyin inbox 仅供客户端拉取，不能被云 CRM worker 或手动 sync 消费。
 
 Docker 使用根目录 `docker-compose.yml`，主机仅绑定 `127.0.0.1:8793`，容器监听 8790。公网回调由部署方既有 HTTPS 代理接入。生产强制认证；现有 JSON CRM/配置层采用单进程，不能随意增加 uvicorn workers。Docker 运行依赖来自 `backend/requirements.lock`，由 `uv.lock` 导出；容器构建与健康/401 验证已加入 CI，本地无 Docker 时不得记录成构建已通过。
 

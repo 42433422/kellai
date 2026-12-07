@@ -330,47 +330,46 @@ def test_native_execution_requires_durable_single_use_reservation(product):
     assert not product.calls
 
 
-def test_enqueue_failure_does_not_acknowledge_inbox(product, monkeypatch):
-    from app.services import auto_reply_runtime, channel_ingest
+def test_save_failure_does_not_acknowledge_inbox(product, monkeypatch):
+    from app.services import channel_ingest
     team_id = int(product.accounts[0]["user"]["team_id"])
     with tenant_scope(team_id):
         message_store.push_inbox("wework", contact_id="stable-chat", contact_name="Customer", direction="inbound",
                                  content="你好", msg_id="inbox-enqueue-failure", metadata={"team_id": team_id})
-        enqueue = auto_reply_runtime.enqueue_message
-        monkeypatch.setattr(auto_reply_runtime, "enqueue_message", lambda _: (_ for _ in ()).throw(RuntimeError("disk busy")))
+        save = message_store.save_message
+        monkeypatch.setattr(message_store, "save_message", lambda _: (_ for _ in ()).throw(RuntimeError("disk busy")))
         first = asyncio.run(channel_ingest.sync_inbox(team_id=team_id, channel_type="wework"))
         assert not first["success"]
         assert len(message_store.list_inbox("wework")) == 1
-        monkeypatch.setattr(auto_reply_runtime, "enqueue_message", enqueue)
+        monkeypatch.setattr(message_store, "save_message", save)
         second = asyncio.run(channel_ingest.sync_inbox(team_id=team_id, channel_type="wework"))
         assert second["success"]
         assert not message_store.list_inbox("wework")
 
 
-def test_api_worker_completes_existing_inbox_model_and_ledger_once(product, monkeypatch):
-    from app.services import ai_copilot, auto_reply_runtime, channel_worker
-    monkeypatch.setattr(auto_reply_runtime, "_enabled_config", lambda: {
-        "autoReplyEnabled": True, "autoReplyStages": [], "confirmScenarios": []})
-    monkeypatch.setattr(ai_copilot, "generate_auto_reply", lambda *args, **kwargs: {
-        "draft": "您好，请问需要了解哪项服务？", "can_auto_send": True, "generation_source": "llm"})
+def test_api_worker_syncs_inbound_and_old_desktop_cannot_act_on_local_jobs(product):
+    from app.services import auto_reply_runtime, channel_worker
     team_id = int(product.accounts[0]["user"]["team_id"])
+    headers = product.headers[0]
     with tenant_scope(team_id):
         config_store.save("wework", {}, enabled=True, connected=True)
         message_store.push_inbox("wework", contact_id="stable-chat", contact_name="Customer", direction="inbound",
                                  content="你好", msg_id="worker-inbound", metadata={"team_id": team_id})
-    summary = asyncio.run(channel_worker.run_once())
-    assert summary["jobs"] == 0 and summary["errors"] == 0  # Three-second inbound debounce.
-    later = datetime.now(timezone.utc) + timedelta(seconds=4)
-    monkeypatch.setattr(auto_reply_runtime, "_now", lambda: later)
-    summary = asyncio.run(channel_worker.run_once())
-    assert summary["jobs"] == 1 and summary["errors"] == 0
-    assert len(product.calls) == 1
-    again = asyncio.run(channel_worker.run_once())
-    assert again["jobs"] == 0 and len(product.calls) == 1
+    for _ in range(2):
+        summary = asyncio.run(channel_worker.run_once())
+        assert summary["jobs"] == 0 and summary["errors"] == 0
     with tenant_scope(team_id):
         rows = message_store.get_messages(product.customers[0])
-        assert {row.direction for row in rows} == {"inbound", "outbound"}
-        assert auto_reply_runtime.runtime_status(team_id=team_id)["counts"].get("sent") == 1
+        assert [(row.id, row.direction) for row in rows] == [("worker-inbound", "inbound")]
+        assert auto_reply_runtime.runtime_status(team_id=team_id)["counts"] == {}
+    claimed = product.client.post("/api/kellai/ai/auto-reply/jobs/claim", json={"limit": 3}, headers=headers)
+    assert claimed.status_code == 200 and claimed.json()["data"]["jobs"] == []
+    attempted = product.client.post("/api/kellai/messages/send", headers=headers, json={
+        **product.body, "client_request_id": "auto:worker-inbound",
+        "auto_reply_inbound_id": "worker-inbound", "auto_reply_lease_token": "old-worker-lease",
+    })
+    assert attempted.status_code == 409
+    assert product.calls == []
 
 
 def test_host_approval_is_bound_before_dispatch_and_survives_readback(product):

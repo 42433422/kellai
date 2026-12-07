@@ -68,17 +68,10 @@ def _message(body: Any, user: dict) -> UnifiedMessage:
     )
 
 
-def _check_auto_lease(body: Any, team_id: int) -> None:
+def _reject_legacy_auto_send(body: Any) -> None:
     if not body.auto_reply_inbound_id:
         return
-    from app.services.auto_reply_runtime import begin_delivery
-
-    if body.client_request_id != f"auto:{body.auto_reply_inbound_id}" or not begin_delivery(
-        body.auto_reply_inbound_id, lease_token=body.auto_reply_lease_token,
-        team_id=team_id, customer_id=body.customer_id, channel_type=body.channel_type,
-        contact_id=body.contact_id, content=body.content,
-    ):
-        raise HTTPException(status_code=409, detail="自动回复租约失效或发送内容与任务不符")
+    raise HTTPException(status_code=409, detail="自动回复由 XCAGI 派工，历史租约仅供回执对账")
 
 
 def _desktop_request(request: Request | None, body: Any) -> None:
@@ -121,7 +114,7 @@ def prepare_desktop(body: Any, request: Request) -> dict:
     with tenant_scope(team_id):
         _channel(body.channel_type)
         message = _message(body, user)
-        _check_auto_lease(body, team_id)
+        _reject_legacy_auto_send(body)
         try:
             receipt = outbound_delivery.prepare_external(
                 message, idempotency_key=body.client_request_id, team_id=team_id)
@@ -167,7 +160,7 @@ async def send(body: Any, *, user: dict, request: Request | None = None, native_
                 )
                 if capabilities.get("transport") == "desktop":
                     raise HTTPException(status_code=409, detail="requires_desktop_execution")
-                _check_auto_lease(body, team_id)
+                _reject_legacy_auto_send(body)
                 receipt = await outbound_delivery.dispatch(
                     message, idempotency_key=body.client_request_id, team_id=team_id,
                     sender=lambda: adapter.send_message(

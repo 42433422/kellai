@@ -38,9 +38,6 @@ def worker(monkeypatch, tmp_path):
     team_id = int(account["user"]["team_id"])
     clock = [datetime.now(timezone.utc)]
     monkeypatch.setattr(auto_reply_runtime, "_now", lambda: clock[0])
-    monkeypatch.setattr(auto_reply_runtime, "_enabled_config", lambda: {
-        "autoReplyEnabled": True, "autoReplyStages": [], "confirmScenarios": [],
-    })
     monkeypatch.setattr(douyin_channel, "remote_bridge_enabled", lambda: False)
     monkeypatch.setattr("app.channels.douyin.remote_bridge_enabled", lambda: False)
     drafts, sends = [], []
@@ -99,58 +96,23 @@ def test_bridge_relay_preserves_downstream_inbox_and_leaves_other_channels_runni
     first = asyncio.run(channel_worker.run_once())
     assert first == {"tenants": 1, "jobs": 0, "errors": 0}
     assert [row["id"] for row in pull_team_inbox(worker.team_id)] == ["relay-douyin-inbound"]
-    assert {row[0] for row in worker.jobs()} == {"local-wework-inbound"}
+    assert worker.jobs() == []
     worker.clock[0] += timedelta(seconds=4)
-    second = asyncio.run(channel_worker.run_once())
-    assert second["jobs"] == 1 and second["errors"] == 0
-    assert worker.sends[0][1] == "member-one"
+    assert asyncio.run(channel_worker.run_once())["jobs"] == 0
+    assert not worker.sends and not worker.drafts
     assert len(pull_team_inbox(worker.team_id)) == 1
 
 
-def test_hybrid_official_douyin_job_completes_without_a_desktop_worker(worker):
-    worker.put("official-inbound")
-    assert asyncio.run(channel_worker.run_once())["jobs"] == 0  # Queue debounce.
-    worker.clock[0] += timedelta(seconds=4)
-    result = asyncio.run(channel_worker.run_once())
-    assert result == {"tenants": 1, "jobs": 1, "errors": 0}
-    assert len(worker.sends) == 1 and worker.sends[0][1] == "official-contact"
-    assert worker.jobs() == [("official-inbound", "sent", 1)]
-    from app.services.outbound_delivery import get_delivery
-
-    receipt = get_delivery("auto:official-inbound", team_id=worker.team_id)
-    assert receipt["persisted"] and receipt["provider_message_id"] == "provider-1"
-    assert receipt["provider_state"] == "accepted"
-    assert asyncio.run(channel_worker.run_once())["jobs"] == 0
-    assert len(worker.sends) == 1
-
-
-def test_relay_does_not_dispatch_preexisting_local_douyin_jobs(worker, monkeypatch):
-    worker.put("queued-before-relay-role")
-    asyncio.run(channel_worker.run_once())
-    monkeypatch.setenv("KELLAI_DOUYIN_BRIDGE_KEY", "isolated-relay-key")
-    worker.clock[0] += timedelta(seconds=4)
-    result = asyncio.run(channel_worker.run_once())
-    assert result == {"tenants": 1, "jobs": 0, "errors": 0}
-    assert worker.jobs() == [("queued-before-relay-role", "pending", 0)]
-    assert not worker.sends and not worker.drafts
-
-
-def test_hybrid_native_job_remains_unclaimed_while_api_job_sends(worker):
-    worker.put("native-inbound", contact_id="portal-contact", native=True)
-    worker.put("official-inbound")
-    asyncio.run(channel_worker.run_once())
-    worker.clock[0] += timedelta(seconds=4)
-    result = asyncio.run(channel_worker.run_once())
-    assert result["jobs"] == 1 and result["errors"] == 0
-    assert {row[0]: row[1:] for row in worker.jobs()} == {
-        "native-inbound": ("pending", 0), "official-inbound": ("sent", 1),
-    }
-    assert [call[1] for call in worker.sends] == ["official-contact"]
-    assert len(worker.drafts) == 1, "The server must not generate or lease a native draft."
-    native = auto_reply_runtime.claim_jobs(team_id=worker.team_id, channel_types=["douyin"], transport="desktop")
-    assert [job["inbound_message_id"] for job in native] == ["native-inbound"]
-    assert asyncio.run(channel_worker.run_once())["jobs"] == 0
-    assert len(worker.sends) == 1
+@pytest.mark.parametrize("native", [True, False])
+def test_repeated_worker_sync_preserves_message_without_local_dispatch(worker, native):
+    worker.put("douyin-inbound", native=native)
+    for _ in range(2):
+        assert asyncio.run(channel_worker.run_once()) == {"tenants": 1, "jobs": 0, "errors": 0}
+        worker.clock[0] += timedelta(seconds=4)
+    with tenant_scope(worker.team_id):
+        rows = message_store.list_inbox("douyin", include_consumed=True)
+    assert len(rows) == 1 and rows[0]["consumed"] == 1
+    assert not worker.jobs() and not worker.sends and not worker.drafts
 
 
 def test_worker_reports_ingest_failure_and_leaves_inbox_replayable(worker, monkeypatch):
@@ -159,7 +121,7 @@ def test_worker_reports_ingest_failure_and_leaves_inbox_replayable(worker, monke
     def fail_enqueue(_message):
         raise sqlite3.OperationalError("fixture queue temporarily unavailable")
 
-    monkeypatch.setattr(auto_reply_runtime, "enqueue_message", fail_enqueue)
+    monkeypatch.setattr(message_store, "save_message", fail_enqueue)
     result = asyncio.run(channel_worker.run_once())
     assert result == {"tenants": 1, "jobs": 0, "errors": 1}
     with tenant_scope(worker.team_id):

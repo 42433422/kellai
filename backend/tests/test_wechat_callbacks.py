@@ -110,7 +110,7 @@ def test_wechat_invalid_or_stale_signature_does_not_persist(callback_env, params
     assert message_store.list_inbox(team_id=7, include_consumed=True) == []
 
 
-def test_wechat_inbound_replay_is_one_inbox_message_and_one_job(callback_env):
+def test_wechat_inbound_replay_is_one_inbox_message_without_local_dispatch(callback_env):
     client, _ = callback_env
     # A team supplied by the external body is ignored; the URL+token own it.
     body = _xml(_message(team_id="88"))
@@ -121,7 +121,7 @@ def test_wechat_inbound_replay_is_one_inbox_message_and_one_job(callback_env):
     assert len(inbox) == 1 and inbox[0]["consumed"] == 1
     assert inbox[0]["metadata"]["team_id"] == 7
     assert len(message_store.get_messages(7, team_id=7)) == 1
-    assert auto_reply_runtime.runtime_status(team_id=7)["counts"] == {"pending": 1}
+    assert auto_reply_runtime.runtime_status(team_id=7)["counts"] == {}
     assert message_store.list_inbox(team_id=88, include_consumed=True) == []
 
 
@@ -150,21 +150,21 @@ def test_inbox_failure_is_retryable_and_does_not_ack_success(callback_env, monke
     assert client.post("/api/kellai/webhook/wechat/7", params=_wechat_params(), content=_xml(_message())).status_code == 503
 
 
-def test_enqueue_failure_retains_inbox_and_replayed_callback_finishes(callback_env, monkeypatch):
+def test_save_failure_retains_inbox_and_replayed_callback_finishes(callback_env, monkeypatch):
     client, _ = callback_env
-    original = auto_reply_runtime.enqueue_message
+    original = message_store.save_message
     def fail(_message):
-        raise sqlite3.OperationalError("queue locked")
-    monkeypatch.setattr(auto_reply_runtime, "enqueue_message", fail)
+        raise sqlite3.OperationalError("message store locked")
+    monkeypatch.setattr(message_store, "save_message", fail)
     body = _xml(_message())
     response = client.post("/api/kellai/webhook/wechat/7", params=_wechat_params(), content=body)
     assert response.status_code == 200
     assert message_store.list_inbox(team_id=7)[0]["consumed"] == 0
-    monkeypatch.setattr(auto_reply_runtime, "enqueue_message", original)
+    monkeypatch.setattr(message_store, "save_message", original)
     assert client.post("/api/kellai/webhook/wechat/7", params=_wechat_params(), content=body).status_code == 200
     assert message_store.list_inbox(team_id=7) == []
     assert len(message_store.get_messages(7, team_id=7)) == 1
-    assert auto_reply_runtime.runtime_status(team_id=7)["counts"] == {"pending": 1}
+    assert auto_reply_runtime.runtime_status(team_id=7)["counts"] == {}
 
 
 def test_wework_verified_corp_authorization_owns_tenant_and_deduplicates(callback_env):
@@ -178,7 +178,7 @@ def test_wework_verified_corp_authorization_owns_tenant_and_deduplicates(callbac
     inbox = message_store.list_inbox("wework", team_id=7, include_consumed=True)
     assert len(inbox) == 1 and inbox[0]["consumed"] == 1
     assert message_store.list_inbox(team_id=88, include_consumed=True) == []
-    assert auto_reply_runtime.runtime_status(team_id=7)["counts"] == {"pending": 1}
+    assert auto_reply_runtime.runtime_status(team_id=7)["counts"] == {}
 
 
 @pytest.mark.parametrize("corp,status,agent", [("unknown-corp", "authorized", "100001"), ("ww-team-seven", "revoked", "100001"), ("ww-team-seven", "authorized", "100002")])

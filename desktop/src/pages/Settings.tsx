@@ -483,23 +483,6 @@ function normalizeLlmProvider(value: string) {
   return isKnownLlmProvider(raw) ? raw : 'deepseek';
 }
 
-/** 自动回复适用阶段 */
-const AUTO_REPLY_STAGES = [
-  { value: 'idle', label: '未接触' },
-  { value: 'connected', label: '已建联' },
-  { value: 'intake', label: '需求采集' },
-  { value: 'intake_done', label: '已提交' },
-  { value: 'quoted', label: '已报价' },
-  { value: 'negotiating', label: '议价' },
-  { value: 'contract_pending', label: '待签' },
-  { value: 'signed', label: '已签' },
-  { value: 'delivering', label: '交付中' },
-  { value: 'delivered', label: '已交付' },
-];
-
-/** 需确认场景 */
-const CONFIRM_SCENARIOS = ['涉及价格', '合同条款', '交付时间'];
-
 /** 默认跟进规则 */
 const DEFAULT_FOLLOW_UP_RULES: FollowUpStageRule[] = [
   { stage: 'new', stageLabel: '未接触', timeoutDays: 7, remindMethods: ['站内', '桌面通知'] },
@@ -551,49 +534,6 @@ function Toggle({ checked, onChange, ariaLabel }: { checked: boolean; onChange: 
         )}
       />
     </button>
-  );
-}
-
-/** 多选标签组 */
-function MultiSelectTags({
-  options,
-  selected,
-  onChange,
-}: {
-  options: Array<string | { value: string; label: string }>;
-  selected: string[];
-  onChange: (v: string[]) => void;
-}) {
-  const toggle = (item: string) => {
-    if (selected.includes(item)) {
-      onChange(selected.filter((s) => s !== item));
-    } else {
-      onChange([...selected, item]);
-    }
-  };
-
-  return (
-    <div className="flex flex-wrap gap-2">
-      {options.map((opt) => {
-        const value = typeof opt === 'string' ? opt : opt.value;
-        const label = typeof opt === 'string' ? opt : opt.label;
-        return (
-        <button
-          key={value}
-          type="button"
-          onClick={() => toggle(value)}
-          className={clsx(
-            'rounded-full px-3 py-1 text-xs font-medium transition-colors',
-            selected.includes(value)
-              ? 'bg-blue-100 text-blue-700 ring-1 ring-blue-300'
-              : 'bg-gray-100 text-gray-500 hover:bg-gray-200'
-          )}
-        >
-          {label}
-        </button>
-        );
-      })}
-    </div>
   );
 }
 
@@ -2942,75 +2882,14 @@ function AIAssistantTab() {
           </div>
         </div>
 
-        {/* 自动回复策略 */}
         <div data-tour="ai-auto-reply-card" className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-          <h3 className="text-sm font-semibold text-gray-800">自动回复策略</h3>
-          <div className="mt-4 space-y-4">
-            {/* 启用自动回复 */}
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-medium text-gray-700">启用自动回复</p>
-                <p className="text-xs text-gray-400">AI 将根据配置自动回复客户消息</p>
-              </div>
-              <Toggle
-                checked={config.autoReplyEnabled}
-                onChange={(v) => setConfig({ ...config, autoReplyEnabled: v })}
-                ariaLabel="启用自动回复"
-              />
-            </div>
-
-            <div className={clsx(
-              'rounded-lg border px-3 py-2.5 text-xs',
-              autoReplyRuntime?.enabled
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                : 'border-gray-200 bg-gray-50 text-gray-500',
-            )}>
-              <div className="flex items-center justify-between gap-3">
-                <span className="font-medium">
-                  {autoReplyRuntime?.enabled ? '真实客户自动回复运行中' : '真实客户自动回复未开启'}
-                </span>
-                {autoReplyRuntime?.enabled && (
-                  <span className="h-2 w-2 rounded-full bg-emerald-500" aria-label="运行中" />
-                )}
-              </div>
-              <p className="mt-1 leading-relaxed">
-                保持客来来与对应渠道客户端登录；桌面端约每 5 秒检查一次新消息并自动发送。
-              </p>
-              {autoReplyRuntime?.counts && (
-                <p className="mt-1 text-[11px]">
-                  已发送 {Number(autoReplyRuntime.counts.sent || 0)} 条 ·
-                  待处理 {Number(autoReplyRuntime.counts.pending || 0) + Number(autoReplyRuntime.counts.processing || 0)} 条 ·
-                  失败重试 {Number(autoReplyRuntime.counts.failed || 0)} 条
-                </p>
-              )}
-              {autoReplyRuntime?.latest?.last_error && (
-                <p className="mt-1 break-words text-[11px] text-red-600">
-                  最近失败：{autoReplyRuntime.latest.last_error}
-                </p>
-              )}
-            </div>
-
-            {/* 适用阶段 */}
-            <div>
-              <p className="mb-2 text-sm font-medium text-gray-700">适用阶段</p>
-              <MultiSelectTags
-                options={AUTO_REPLY_STAGES}
-                selected={config.autoReplyStages}
-                onChange={(v) => setConfig({ ...config, autoReplyStages: v })}
-              />
-            </div>
-
-            {/* 安全兜底场景 */}
-            <div>
-              <p className="mb-2 text-sm font-medium text-gray-700">安全兜底场景</p>
-              <p className="mb-2 text-xs text-gray-400">价格、合同和交付等敏感问题会自动回复“已收到，核实后回复”，不直接承诺。</p>
-              <MultiSelectTags
-                options={CONFIRM_SCENARIOS}
-                selected={config.confirmScenarios}
-                onChange={(v) => setConfig({ ...config, confirmScenarios: v })}
-              />
-            </div>
-          </div>
+          <h3 className="text-sm font-semibold text-gray-800">客户消息回复</h3>
+          <p className="mt-2 text-sm text-gray-600">自动回复由 XCAGI 的小 C 决策和审批。请在 XCAGI 授权客来来渠道。</p>
+          {autoReplyRuntime?.counts && (
+            <p className="mt-2 text-xs text-gray-500">
+              历史已发送 {Number(autoReplyRuntime.counts.sent || 0)} 条
+            </p>
+          )}
         </div>
 
         {/* 保存按钮 */}

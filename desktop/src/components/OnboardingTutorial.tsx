@@ -864,7 +864,7 @@ export default function OnboardingTutorial() {
       popover: {
         title: "第二步：配置 AI 助手",
         description:
-          "AI 话术、意图分析、客户画像均依赖此配置。\n\n刚才切换到 <b>AI 助手</b> 页面，包含两个核心区域：\n• <b>模型配置</b>：选择厂商并填写 API Key\n• <b>自动回复策略</b>：设置 AI 自动接管的阶段\n\n配置流程：开通账号 → 获取 Key → 填入 → 测试连通 → 启用。",
+          "AI 话术、意图分析、客户画像均依赖此配置。\n\n刚才切换到 <b>AI 助手</b> 页面，包含两个核心区域：\n• <b>模型配置</b>：选择厂商并填写 API Key\n• <b>自动回复策略</b>：由 XCAGI 小 C 管理回复任务和审批\n\n配置流程：开通账号 → 获取 Key → 填入 → 测试连通。",
         side: "left",
         align: "start",
       },

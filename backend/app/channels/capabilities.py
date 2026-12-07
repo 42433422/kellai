@@ -9,10 +9,10 @@ from typing import Any
 
 
 def _cap(*, receive: bool, send: bool, transport: str, receive_mode: str,
-         readiness: str, limitations: list[str], auto_reply: bool = True, **extra: Any) -> dict:
+         readiness: str, limitations: list[str], **extra: Any) -> dict:
     return {"receive": receive, "send": send, "contacts": True, "sync": True,
             "transport": transport, "receive_mode": receive_mode, "readiness": readiness,
-            "auto_reply": auto_reply and send and receive,
+            "auto_reply": False,
             "verification_level": "code_reviewed", "live_verified": False,
             "contact_source": "known_contacts", "limitations": limitations, **extra}
 
@@ -36,11 +36,11 @@ CAPABILITIES = {
         transports=["official_api", "remote_bridge", "native_desktop"], native_only=False,
         native_sources=["douyin_web_portal", "manual"]),
     "miniprogram": _cap(receive=False, send=True, transport="api", receive_mode="local_inbox_only",
-        readiness="outbound_only", auto_reply=False, limitations=[
+        readiness="outbound_only", limitations=[
             "这里只实现用户订阅的模板通知，不是任意文本私聊；需要template_id和匹配的模板字段。",
             "原生云函数入站适配尚未提供。"], message_types=["template"]),
     "phone": _cap(receive=False, send=True, transport="sms_api", receive_mode="local_inbox_only",
-        readiness="outbound_only", auto_reply=False, limitations=[
+        readiness="outbound_only", limitations=[
             "现有实现为Twilio短信/阿里云模板短信，不是语音通话。",
             "原生上行短信和送达回调尚未接入；可通过支持该渠道的Chatwoot收件箱接入。"]),
     "telegram": _cap(receive=False, send=True, transport="api", receive_mode="local_inbox_only",
@@ -70,7 +70,7 @@ for _kind, _reason in {
     "alibaba": "旧开放平台请求未形成可验证的旺旺/1688聊天协议。",
 }.items():
     CAPABILITIES[_kind] = _cap(receive=False, send=False, transport="unverified",
-        receive_mode="local_inbox_only", readiness="blocked", auto_reply=False,
+        receive_mode="local_inbox_only", readiness="blocked",
         limitations=[_reason, "保留配置和历史数据；需官方授权协议及真实平台验收后再开放发送。"])
 
 
@@ -103,7 +103,7 @@ def resolve_send_capability(channel_type: str, *, contact_id: str, customer_id: 
         customer_id=customer_id, contact_id=contact_id, contact_name=contact_name, team_id=resolved_team,
     )
     if source == "douyin_web_portal" or target:
-        capability.update(transport="desktop", send=False, auto_reply=False,
+        capability.update(transport="desktop", send=False,
                           requires_desktop_execution=True, error="requires_desktop_execution",
                           definitely_not_sent=True)
     else:
