@@ -141,8 +141,8 @@ class ChatwootAdapter(ChannelAdapter):
         except Exception as exc:
             return send_error(exc)
 
-    async def message_receipt(self, conversation_id: int, message_id: int) -> dict[str, Any] | None:
-        """Read the exact outgoing message from the authenticated account and inbox."""
+    async def _original_message(self, conversation_id: int, message_id: int) -> dict[str, Any] | None:
+        """Read a public message from the exact account, inbox and conversation."""
         settings = self.settings()
         await self._conversation(settings, conversation_id)
         client = await self._get_client()
@@ -160,11 +160,28 @@ class ChatwootAdapter(ChannelAdapter):
                     and type(row.get("inbox_id")) is int and row["inbox_id"] == settings.inbox_id
                     and type(row.get("conversation_id")) is int
                     and row.get("conversation_id") == conversation_id
-                    and not isinstance(row.get("message_type"), bool)
-                    and row.get("message_type") in (1, "outgoing") and row.get("private") is False):
-                status = row.get("status")
-                if status in ("sent", "delivered", "read", "failed"):
-                    return row
+                    and row.get("private") is False):
+                return row
+        return None
+
+    async def message_receipt(self, conversation_id: int, message_id: int) -> dict[str, Any] | None:
+        row = await self._original_message(conversation_id, message_id)
+        if (row and not isinstance(row.get("message_type"), bool) and row.get("message_type") in (1, "outgoing")
+                and row.get("status") in ("sent", "delivered", "read", "failed")):
+            return row
+        return None
+
+    async def message_reply(self, conversation_id: int, message_id: int, original_id: int) -> dict[str, Any] | None:
+        row = await self._original_message(conversation_id, message_id)
+        if (not row or isinstance(row.get("message_type"), bool) or row.get("message_type") not in (0, "incoming")
+                or not isinstance(row.get("content"), str) or not row["content"].strip()):
+            return None
+        sender, attrs = row.get("sender"), row.get("content_attributes")
+        if (isinstance(sender, dict) and sender.get("type") == "contact"
+                and type(sender.get("id")) is int and sender["id"] > 0
+                and isinstance(attrs, dict) and type(attrs.get("in_reply_to")) is int
+                and attrs["in_reply_to"] == original_id and message_id != original_id):
+            return row
         return None
 
     async def message_status(self, conversation_id: int, message_id: int) -> str:

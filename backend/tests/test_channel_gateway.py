@@ -726,3 +726,17 @@ def test_authenticated_readback_wins_race_with_late_transport_result():
     with pytest.raises(DeliveryConflict):
         complete_external(**attempt, result={"success": True, "message_id": "92", "delivery_state": "accepted"})
     assert get_delivery(key, team_id=TEAM)["provider_message_id"] == "91"
+
+
+@pytest.mark.asyncio
+async def test_signed_webhook_keeps_original_reply_id_for_scoped_message_reads():
+    from app.services.message_store import list_inbox
+    with tenant_scope(TEAM):
+        configured()
+    raw, headers = signed(message_payload(content_attributes={"in_reply_to": 91}))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=webhook_app()), base_url="http://test") as client:
+        assert (await client.post(f"/api/kellai/webhook/chatwoot/{TEAM}", content=raw, headers=headers)).status_code == 200
+    saved = list_inbox("chatwoot", include_consumed=True, team_id=TEAM)[0]
+    assert saved["metadata"]["reply_to_provider_message_id"] == "91"
+    assert saved["metadata"]["provider_contact_id"] == 53
+    assert saved["contact_id"] == TARGET
