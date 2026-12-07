@@ -410,13 +410,13 @@ class TestWeComAdapter:
         fake_http.__aexit__ = AsyncMock(return_value=None)
 
         with patch("httpx.AsyncClient", return_value=fake_http):
-            out = await a.send_message("@chat", "hello world")
+            out = await a.send_message("@chat", "  hello world\n")
         assert out["success"] is True
         assert out["message_id"] == "msg-123"
         assert fake_http.post.await_args.args[0] == "https://example.com/bot/abc"
         body = fake_http.post.await_args.kwargs["json"]
         assert body["msgtype"] == "markdown"
-        assert body["markdown"]["content"] == "hello world"
+        assert body["markdown"]["content"] == "  hello world\n"
 
     async def test_app_message_send(self, monkeypatch):
         from app.channels.wecom import WeComAdapter, _WeComClient
@@ -508,11 +508,11 @@ class TestWeChatAdapter:
             assert path == "/cgi-bin/message/custom/send"
             assert payload["touser"] == "openid_123"
             assert payload["msgtype"] == "text"
-            assert payload["text"]["content"] == "你好"
+            assert payload["text"]["content"] == "  你好\n"
             return {"errcode": 0, "errmsg": "ok", "msgid": "wx-msg-1"}
 
         with patch.object(_WeChatOfficialClient, "post_with_token", fake_post_with_token):
-            out = await WeChatAdapter().send_message("openid_123", "你好")
+            out = await WeChatAdapter().send_message("openid_123", "  你好\n")
 
         assert out["success"] is True
         assert out["message_id"] == "wx-msg-1"
@@ -726,7 +726,7 @@ class TestDouyinAdapter:
 
         with patch.object(douyin_module, "access_context", fake_access_context), \
              patch.object(a, "_get_client", AsyncMock(return_value=fake_client)):
-            out = await a.send_message("open_x", "hi", team_id=7)
+            out = await a.send_message("open_x", "  hi\n", team_id=7)
         assert out["success"] is True
         assert out["message_id"] == "DM-1"
         assert fake_client.post.await_count == 1
@@ -738,7 +738,7 @@ class TestDouyinAdapter:
         }
         assert send_call.kwargs["json"]["to_user_id"] == "open_x"
         assert send_call.kwargs["json"]["message_type"] == "text"
-        assert json.loads(send_call.kwargs["json"]["content"]) == {"text": "hi"}
+        assert json.loads(send_call.kwargs["json"]["content"]) == {"text": "  hi\n"}
 
     async def test_saved_frontend_config_then_send(self, monkeypatch):
         from app.channels import config_store, douyin as douyin_module
@@ -1819,13 +1819,14 @@ class TestPhoneAdapter:
         fake_client = AsyncMock()
         fake_client.post = AsyncMock(return_value=fake_resp)
         with patch.object(a, "_get_client", AsyncMock(return_value=fake_client)):
-            out = await a.send_message("+8613800000000", "hi")
+            out = await a.send_message("+8613800000000", "  hi\n")
         assert out["success"] is True
         assert out["message_id"] == "SM-XYZ"
         call = fake_client.post.await_args
         assert call.kwargs["auth"] == ("AC123", "tok")
         assert call.kwargs["data"]["To"] == "+8613800000000"
         assert call.kwargs["data"]["From"] == "+15005550006"
+        assert call.kwargs["data"]["Body"] == "  hi\n"
 
     async def test_aliyun_send_signs_request(self, monkeypatch):
         monkeypatch.setenv("KELLAI_SMS_PROVIDER", "aliyun")
