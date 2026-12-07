@@ -165,9 +165,13 @@ export const sendMessage = async (
     });
     if (receipt) return finish(receipt);
     const status = reason?.response?.status;
-    if (status === 409 && reason?.response?.data?.error === 'requires_desktop_execution' && missingReceipt) {
-      if (!options?.clientRequestId) clearPendingDelivery(localStorage, storageKey, requestId);
-      throw new MessageSendError('此会话需要 XCAGI 核对发件账号和收件人。您也可以在抖音中手动处理。');
+    if (status === 409 && reason?.response?.data?.error === 'requires_desktop_execution') {
+      if (missingReceipt) {
+        if (!options?.clientRequestId) clearPendingDelivery(localStorage, storageKey, requestId);
+        throw new MessageSendError('此会话需要 XCAGI 核对发件账号和收件人。您也可以在抖音中手动处理。');
+      }
+      throw new MessageSendError('原请求的发送结果未确认，请查询回执后再操作。',
+        { request_id: requestId, message_id: '', status: 'unknown', persisted: false });
     }
     if ([400, 401, 403, 404, 422].includes(status) && !options?.clientRequestId) clearPendingDelivery(localStorage, storageKey, requestId);
     throw new MessageSendError(reason?.response?.data?.error || '发送结果未确认。再次提交将沿用原请求，避免重复发送',
