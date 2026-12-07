@@ -111,7 +111,10 @@ def _json(value: Any) -> str:
 
 def _receipt(row: sqlite3.Row, *, replayed: bool = False) -> dict[str, Any]:
     result = json.loads(row["result_json"])
+    metadata = json.loads(row["payload_json"])["metadata"]
     return {
+        **({"task_id": metadata["host_task_id"], "approval_id": metadata["host_approval_id"]}
+           if "host_task_id" in metadata and "host_approval_id" in metadata else {}),
         "success": row["status"] == "accepted",
         "status": str(row["status"]),
         "request_id": str(row["request_id"]),
@@ -148,6 +151,17 @@ def get_delivery(idempotency_key: str, *, team_id: int = 0) -> dict[str, Any] | 
         # acceptance without ever invoking the provider again.
         return _project_message(key, team_id=team_id, replayed=True)
     return _receipt(row, replayed=True)
+
+
+def provider_read_target(request_id: str, *, team_id: int) -> tuple[dict[str, Any], str] | None:
+    """Recover the immutable recipient and provider ID without granting a send lease."""
+    team_id = resolve_team_id(team_id, required=True)
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT payload_json, provider_message_id FROM kellai_outbound_deliveries "
+            "WHERE team_id=? AND request_id=?", (team_id, _request_key(request_id)),
+        ).fetchone()
+    return (json.loads(row["payload_json"]), row["provider_message_id"]) if row else None
 
 
 def delivery_matches(
@@ -239,7 +253,7 @@ def _project_message(key: str, *, team_id: int, replayed: bool) -> dict[str, Any
     result = json.loads(row["result_json"])
     payload["metadata"] = {
         **payload["metadata"],
-        **result,
+        **{k: v for k, v in result.items() if k not in {"host_task_id", "host_approval_id", "host_binding_id"}},
         "team_id": team_id,
         "delivery_request_id": key,
         "delivery_state": str(row["provider_state"] or "accepted"),
