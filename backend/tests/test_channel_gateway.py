@@ -316,6 +316,47 @@ async def test_signed_webhook_replay_creates_one_message_without_local_dispatch(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("file_type", "caption", "content_type"), [
+    ("image", None, "file"), ("file", "PDF 说明", "text"),
+])
+async def test_signed_media_preserves_one_original_message(file_type, caption, content_type):
+    from app.services.message_store import list_inbox
+
+    with tenant_scope(TEAM):
+        configured()
+    attachment = {"id": 99, "message_id": 81, "file_type": file_type, "file_size": 123,
+                  "data_url": "https://assets.example.invalid/fixture"}
+    payload = message_payload(content=caption, attachments=[attachment])
+    path = f"/api/kellai/webhook/chatwoot/{TEAM}"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=webhook_app()), base_url="http://test") as client:
+        raw, headers = signed(payload)
+        tampered, _ = signed({**payload, "attachments": [{**attachment, "id": 100}]})
+        assert (await client.post(path, content=tampered, headers=headers)).status_code == 401
+        wrong_team = await client.post(f"/api/kellai/webhook/chatwoot/{TEAM + 1}", content=raw, headers=headers)
+        assert wrong_team.status_code == 403
+        assert list_inbox("chatwoot", team_id=TEAM, include_consumed=True) == []
+
+        # The gateway can redeliver the same message under a new delivery ID.
+        for delivery in ("first-delivery", "redelivery"):
+            raw, headers = signed(payload, delivery=delivery)
+            result = await client.post(path, content=raw, headers=headers)
+            assert result.status_code == 200, result.text
+
+    inbox = list_inbox("chatwoot", team_id=TEAM, include_consumed=True)
+    assert len(inbox) == 1 and inbox[0]["consumed"] == 1
+    assert list_inbox("chatwoot", team_id=TEAM + 1, include_consumed=True) == []
+    messages = sql_rows("SELECT * FROM kellai_messages")
+    assert len(messages) == 1
+    message = messages[0]
+    assert message["id"] == inbox[0]["id"] == f"chatwoot:{GATEWAY_ID}:7:11:81"
+    assert message["team_id"] == TEAM and message["contact_id"] == TARGET
+    assert message["content_type"] == content_type and message["content"] == (caption or "")
+    metadata = json.loads(message["metadata_json"])
+    assert metadata["provider_contact_id"] == 53 and metadata["conversation_id"] == 23
+    assert metadata["provider_message_id"] == "81" and metadata["attachments"] == [attachment]
+
+
+@pytest.mark.asyncio
 async def test_historical_webhook_is_persisted_without_automatic_reply(monkeypatch):
     from app.services import auto_reply_runtime
     from app.services.message_store import list_inbox
